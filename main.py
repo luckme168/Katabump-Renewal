@@ -110,6 +110,18 @@ _SOLVED_JS = """
 })()
 """
 
+_TURNSTILE_FAILED_JS = """
+(function(){
+    if (document.querySelector('.cf-turnstile-feedback')) return true;
+    var frames = document.querySelectorAll('iframe');
+    for (var i = 0; i < frames.length; i++){
+        var s = frames[i].src || '';
+        if (s.indexOf('/failure') > -1 || s.indexOf('feedback') > -1) return true;
+    }
+    return false;
+})()
+"""
+
 _WININFO_JS = """
 (function(){
     return {
@@ -138,6 +150,8 @@ _TURNSTILE_BBOX_JS = """
     var frames = document.querySelectorAll('iframe');
     for (var i=0;i<frames.length;i++){
         var f=frames[i]; var src=f.src||'';
+        if ((f.id && /-fr$/.test(f.id)) || src.indexOf('/failure')>-1 || src.indexOf('feedback')>-1)
+            continue;
         if (src.indexOf('challenges.cloudflare.com')>-1 || src.indexOf('/turnstile/')>-1){
             var r=f.getBoundingClientRect();
             if (r.width>0 && r.height>0) return expand(f);
@@ -147,7 +161,7 @@ _TURNSTILE_BBOX_JS = """
         '[class*="cf-turnstile"] iframe, [id*="turnstile"] iframe, '+
         '[class*="turnstile"] iframe, .cf-turnstile-wrapper iframe'
     );
-    if (q) return expand(q);
+    if (q && !(q.id && /-fr$/.test(q.id))) return expand(q);
     return null;
 })()
 """
@@ -238,10 +252,18 @@ def _wait_turnstile_token(sb, seconds: float) -> bool:
         try:
             if sb.execute_script(_SOLVED_JS):
                 return True
+            if sb.execute_script(_TURNSTILE_FAILED_JS):
+                return False
         except Exception:
             return False
         time.sleep(0.4)
     return False
+
+def _turnstile_failed(sb) -> bool:
+    try:
+        return bool(sb.execute_script(_TURNSTILE_FAILED_JS))
+    except Exception:
+        return False
 
 def _turnstile_screen_point(sb, bbox, mode: str = "left"):
     try:
@@ -266,7 +288,7 @@ def _turnstile_screen_point(sb, bbox, mode: str = "left"):
     cy = bbox["y"] + wi.get("sy", 0) + bar + max(24, int(bbox["h"]) // 2)
     return cx, cy
 
-def _click_turnstile_container(sb, mode: str = "left", wait_seconds: float = 2.5) -> bool:
+def _click_turnstile_container(sb, mode: str = "left", wait_seconds: float = 4.0) -> bool:
     """点击 light DOM 里的 .cf-turnstile 容器，兼容 closed shadow root 内的 iframe。"""
     try:
         sb.execute_script(_SCROLL_TURNSTILE_JS)
@@ -372,6 +394,9 @@ def handle_turnstile(sb) -> bool:
     if sb.execute_script(_SOLVED_JS):
         print("✅ 已静默通过")
         return True
+    if _turnstile_failed(sb):
+        print("❌ Cloudflare 已返回 Turnstile failure（当前 IP/浏览器被判定为风险环境）")
+        return False
     try:
         fm = sb.execute_script(_IFRAME_MAP_JS)
         print(f"  📄 页面 iframe: {fm}")
@@ -389,6 +414,9 @@ def handle_turnstile(sb) -> bool:
             if _click_turnstile_container(sb, mode=mode):
                 print(f"✅ Turnstile 通过（S {mode} 第 {attempt + 1} 轮）")
                 return True
+            if _turnstile_failed(sb):
+                print(f"❌ Turnstile 返回 failure，停止点击（mode={mode}）")
+                return False
             print(f"  ⚠️ [S] {mode} 第 {attempt + 1} 轮未通过")
     for attempt in range(2):
         if sb.execute_script(_SOLVED_JS):
@@ -411,10 +439,16 @@ def handle_turnstile(sb) -> bool:
         if solved:
             print(f"✅ Turnstile 通过（A 第 {attempt + 1} 次）")
             return True
+        if _turnstile_failed(sb):
+            print("❌ Turnstile 返回 failure，停止点击")
+            return False
     for attempt in range(4):
         if sb.execute_script(_SOLVED_JS):
             print("✅ Turnstile 通过（B 前缀检查）")
             return True
+        if _turnstile_failed(sb):
+            print("❌ Turnstile 返回 failure，停止点击")
+            return False
         bbox = None
         try:
             bbox = sb.execute_script(_TURNSTILE_BBOX_JS)
@@ -454,6 +488,9 @@ def handle_turnstile(sb) -> bool:
         if sb.execute_script(_SOLVED_JS):
             print("✅ Turnstile 通过（C 前缀检查）")
             return True
+        if _turnstile_failed(sb):
+            print("❌ Turnstile 返回 failure，停止点击")
+            return False
         print(f"🖱️ [C] 第 {attempt + 1}/3 切入 iframe 尝试...")
         if not _switch_to_turnstile_frame(sb):
             print("  ⚠️ [C] 未找到 Turnstile iframe")
@@ -757,7 +794,7 @@ def main():
         print(f"🔗 挂载代理: {proxy_str}")
         sb_kwargs["proxy"] = proxy_str
     else:
-        print("🌐 未使用代理，直连访问")
+        print("🌐 未使用代理，直连访问（GitHub 机房 IP 容易被 Cloudflare Turnstile 判定失败，建议配置 PROXY_URL）")
     print(f"👥 共 {len(ACCOUNTS)} 个账号待处理")
     ok_count = 0
     max_attempts = int(os.environ.get("NODE_ATTEMPTS", "3"))
