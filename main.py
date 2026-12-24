@@ -243,22 +243,30 @@ def _wait_turnstile_token(sb, seconds: float) -> bool:
         time.sleep(0.4)
     return False
 
-def _turnstile_screen_point(sb, bbox, x_frac: float = 0.1):
+def _turnstile_screen_point(sb, bbox, mode: str = "left"):
     try:
         wi = sb.execute_script(_WININFO_JS)
     except Exception:
         wi = {"sx": 0, "sy": 0, "oh": 800, "ih": 768}
     bar = wi.get("oh", 800) - wi.get("ih", 768)
-    # 复选框位于控件左侧约 28px、垂直居中
-    if x_frac >= 0.5:
-        dx = int(bbox["w"]) // 2
+    w = int(bbox["w"])
+    # 控件宽度随 data-size=flexible 扩展为整行时，真正的 300px Turnstile 框可能
+    # 在容器内左对齐或居中；分别尝试几个候选位置。
+    if mode == "left":
+        dx = 30
+    elif mode == "left300":
+        dx = max(10, (w - 300) // 2 + 30)
+    elif mode == "mid300":
+        dx = max(10, (w - 300) // 2 + 150)
+    elif mode == "mid":
+        dx = w // 2
     else:
-        dx = max(18, min(32, int(bbox["w"] * x_frac)))
+        dx = max(10, w - 30)
     cx = bbox["x"] + wi.get("sx", 0) + dx
     cy = bbox["y"] + wi.get("sy", 0) + bar + max(24, int(bbox["h"]) // 2)
     return cx, cy
 
-def _click_turnstile_container(sb, x_frac: float = 0.1) -> bool:
+def _click_turnstile_container(sb, mode: str = "left", wait_seconds: float = 2.5) -> bool:
     """点击 light DOM 里的 .cf-turnstile 容器，兼容 closed shadow root 内的 iframe。"""
     try:
         sb.execute_script(_SCROLL_TURNSTILE_JS)
@@ -269,10 +277,44 @@ def _click_turnstile_container(sb, x_frac: float = 0.1) -> bool:
     if not bbox:
         time.sleep(1.5)
         return False
-    cx, cy = _turnstile_screen_point(sb, bbox, x_frac)
-    print(f"🖱️ [S] xdotool 点击 Turnstile 容器 ({cx}, {cy})  box={bbox}")
+    cx, cy = _turnstile_screen_point(sb, bbox, mode)
+    print(f"🖱️ [S] xdotool 点击 Turnstile 容器 ({cx}, {cy}) mode={mode} box={bbox}")
     _xdotool_click(cx, cy)
-    return _wait_turnstile_token(sb, 6.0)
+    return _wait_turnstile_token(sb, wait_seconds)
+
+def _dump_turnstile_diag(sb):
+    try:
+        os.makedirs("screenshots", exist_ok=True)
+        info = sb.execute_script("""
+        (function(){
+            function rect(el){
+                if(!el) return null;
+                var r=el.getBoundingClientRect(), s=window.getComputedStyle(el);
+                return {tag:el.tagName, cls:String(el.className||'').slice(0,80),
+                        x:Math.round(r.left), y:Math.round(r.top),
+                        w:Math.round(r.width), h:Math.round(r.height),
+                        display:s.display, visibility:s.visibility,
+                        opacity:s.opacity, bg:s.backgroundColor, color:s.color};
+            }
+            var host=document.querySelector('.cf-turnstile');
+            var kids=[];
+            if(host) for(var i=0;i<host.children.length;i++) kids.push(rect(host.children[i]));
+            var probes=[30,300,500,600,640,700,900].map(function(x){
+                var el=document.elementFromPoint(x, 380);
+                return {x:x, el:el?el.tagName+'.'+String(el.className||'').slice(0,60):null};
+            });
+            return {url:location.href, title:document.title,
+                    iw:innerWidth, ih:innerHeight, sy:window.scrollY,
+                    host:rect(host), kids:kids, probes:probes,
+                    innerHTML: host?host.innerHTML.slice(0,2000):'',
+                    html: document.documentElement.outerHTML.slice(0,30000)};
+        })()
+        """)
+        with open("screenshots/turnstile_diag.json", "w", encoding="utf-8") as f:
+            json.dump(info, f, ensure_ascii=False, indent=1)
+        print("📄 Turnstile 诊断已写入 screenshots/turnstile_diag.json")
+    except Exception as e:
+        print(f"⚠️ 导出 Turnstile 诊断异常: {e}")
 
 def _restart_proxy():
     if not os.path.exists("sing-box"):
@@ -339,15 +381,15 @@ def handle_turnstile(sb) -> bool:
         try: sb.execute_script(_EXPAND_JS)
         except Exception: pass
         time.sleep(0.5)
-    for attempt in range(4):
-        if sb.execute_script(_SOLVED_JS):
-            print("✅ Turnstile 通过（S 前缀检查）")
-            return True
-        x_frac = 0.1 if attempt % 2 == 0 else 0.5
-        if _click_turnstile_container(sb, x_frac=x_frac):
-            print(f"✅ Turnstile 通过（S 第 {attempt + 1} 次）")
-            return True
-        print(f"  ⚠️ [S] 第 {attempt + 1} 次未通过")
+    for attempt in range(1):
+        for mode in ("left300", "left", "mid", "mid300", "right"):
+            if sb.execute_script(_SOLVED_JS):
+                print("✅ Turnstile 通过（S 前缀检查）")
+                return True
+            if _click_turnstile_container(sb, mode=mode):
+                print(f"✅ Turnstile 通过（S {mode} 第 {attempt + 1} 轮）")
+                return True
+            print(f"  ⚠️ [S] {mode} 第 {attempt + 1} 轮未通过")
     for attempt in range(2):
         if sb.execute_script(_SOLVED_JS):
             print(f"✅ Turnstile 通过（A 第 {attempt + 1} 次）")
@@ -512,6 +554,7 @@ def login(sb, email, password) -> bool:
     if ts_found:
         if not handle_turnstile(sb):
             print("❌ 登录界面的 Turnstile 验证失败")
+            _dump_turnstile_diag(sb)
             try:
                 sb.save_screenshot("login_turnstile_fail.png")
             except Exception as e:
