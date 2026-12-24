@@ -152,6 +152,30 @@ _TURNSTILE_BBOX_JS = """
 })()
 """
 
+# 新版 Turnstile 把 iframe 放进 closed shadow root，顶层 DOM 查不到 iframe，
+# 但承载它的 .cf-turnstile 容器仍留在 light DOM，可据此定位复选框。
+_TURNSTILE_CONTAINER_BBOX_JS = """
+(function(){
+    var hosts = document.querySelectorAll('.cf-turnstile, [class*="cf-turnstile"]');
+    for (var i = 0; i < hosts.length; i++){
+        var el = hosts[i];
+        var r = el.getBoundingClientRect();
+        if (r.width > 50 && r.height > 20)
+            return { x: Math.round(r.left), y: Math.round(r.top),
+                     w: Math.round(r.width), h: Math.round(r.height) };
+    }
+    return null;
+})()
+"""
+
+_SCROLL_TURNSTILE_JS = """
+(function(){
+    var el = document.querySelector('.cf-turnstile, [class*="cf-turnstile"]');
+    if (el) el.scrollIntoView({block: "center", inline: "center"});
+    return !!el;
+})()
+"""
+
 _IFRAME_MAP_JS = """
 (function(){
     var out=[];
@@ -207,6 +231,48 @@ def _xdotool_click(x: int, y: int):
         subprocess.run(["xdotool", "click", "1"], timeout=2, stderr=subprocess.DEVNULL)
     except Exception:
         os.system(f"xdotool mousemove {x} {y} click 1 2>/dev/null")
+
+def _wait_turnstile_token(sb, seconds: float) -> bool:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            if sb.execute_script(_SOLVED_JS):
+                return True
+        except Exception:
+            return False
+        time.sleep(0.4)
+    return False
+
+def _turnstile_screen_point(sb, bbox, x_frac: float = 0.1):
+    try:
+        wi = sb.execute_script(_WININFO_JS)
+    except Exception:
+        wi = {"sx": 0, "sy": 0, "oh": 800, "ih": 768}
+    bar = wi.get("oh", 800) - wi.get("ih", 768)
+    # 复选框位于控件左侧约 28px、垂直居中
+    if x_frac >= 0.5:
+        dx = int(bbox["w"]) // 2
+    else:
+        dx = max(18, min(32, int(bbox["w"] * x_frac)))
+    cx = bbox["x"] + wi.get("sx", 0) + dx
+    cy = bbox["y"] + wi.get("sy", 0) + bar + max(24, int(bbox["h"]) // 2)
+    return cx, cy
+
+def _click_turnstile_container(sb, x_frac: float = 0.1) -> bool:
+    """点击 light DOM 里的 .cf-turnstile 容器，兼容 closed shadow root 内的 iframe。"""
+    try:
+        sb.execute_script(_SCROLL_TURNSTILE_JS)
+        time.sleep(0.4)
+        bbox = sb.execute_script(_TURNSTILE_CONTAINER_BBOX_JS)
+    except Exception:
+        return False
+    if not bbox:
+        time.sleep(1.5)
+        return False
+    cx, cy = _turnstile_screen_point(sb, bbox, x_frac)
+    print(f"🖱️ [S] xdotool 点击 Turnstile 容器 ({cx}, {cy})  box={bbox}")
+    _xdotool_click(cx, cy)
+    return _wait_turnstile_token(sb, 6.0)
 
 def _restart_proxy():
     if not os.path.exists("sing-box"):
@@ -275,11 +341,20 @@ def handle_turnstile(sb) -> bool:
         time.sleep(0.5)
     for attempt in range(4):
         if sb.execute_script(_SOLVED_JS):
+            print("✅ Turnstile 通过（S 前缀检查）")
+            return True
+        x_frac = 0.1 if attempt % 2 == 0 else 0.5
+        if _click_turnstile_container(sb, x_frac=x_frac):
+            print(f"✅ Turnstile 通过（S 第 {attempt + 1} 次）")
+            return True
+        print(f"  ⚠️ [S] 第 {attempt + 1} 次未通过")
+    for attempt in range(2):
+        if sb.execute_script(_SOLVED_JS):
             print(f"✅ Turnstile 通过（A 第 {attempt + 1} 次）")
             return True
-        print(f"🖱️ [A] 第 {attempt + 1}/4 次调用 uc_gui_click_captcha...")
+        print(f"🖱️ [A] 第 {attempt + 1}/2 次调用 uc_gui_click_captcha...")
         try:
-            if attempt < 2:
+            if attempt == 0:
                 sb.uc_gui_click_captcha()
             else:
                 sb.uc_gui_click_cf(frame="iframe", retry=True, blind=True)
@@ -304,7 +379,14 @@ def handle_turnstile(sb) -> bool:
         except Exception:
             bbox = None
         if not bbox:
-            print("⚠️ [B] 未定位到 Turnstile iframe，稍等重试...")
+            try:
+                sb.execute_script(_SCROLL_TURNSTILE_JS)
+                time.sleep(0.3)
+                bbox = sb.execute_script(_TURNSTILE_CONTAINER_BBOX_JS)
+            except Exception:
+                bbox = None
+        if not bbox:
+            print("⚠️ [B] 未定位到 Turnstile 控件，稍等重试...")
             time.sleep(2)
             continue
         try:
@@ -333,7 +415,10 @@ def handle_turnstile(sb) -> bool:
         print(f"🖱️ [C] 第 {attempt + 1}/3 切入 iframe 尝试...")
         if not _switch_to_turnstile_frame(sb):
             print("  ⚠️ [C] 未找到 Turnstile iframe")
-            sb.driver.switch_to.default_content()
+            try:
+                sb.driver.switch_to.default_content()
+            except Exception:
+                return False
             time.sleep(2)
             continue
         try:
@@ -359,7 +444,10 @@ def handle_turnstile(sb) -> bool:
         except Exception as e:
             print(f"    ⚠️ [C] 异常: {e}")
         finally:
-            sb.driver.switch_to.default_content()
+            try:
+                sb.driver.switch_to.default_content()
+            except Exception:
+                return False
         solved = False
         for _ in range(6):
             time.sleep(1)
@@ -424,7 +512,10 @@ def login(sb, email, password) -> bool:
     if ts_found:
         if not handle_turnstile(sb):
             print("❌ 登录界面的 Turnstile 验证失败")
-            sb.save_screenshot("login_turnstile_fail.png")
+            try:
+                sb.save_screenshot("login_turnstile_fail.png")
+            except Exception as e:
+                print(f"⚠️ 保存失败截图异常: {e}")
             return False
     else:
         print("ℹ️ 未检测到 Turnstile")
@@ -618,7 +709,7 @@ def main():
         raise SystemExit(1)
     IS_PROXY = os.environ.get("IS_PROXY", "false").lower() == "true"
     proxy_str = os.environ.get("PROXY_SERVER", "").strip() or "http://127.0.0.1:8080"
-    sb_kwargs = {"uc": True, "headless": False}
+    sb_kwargs = {"uc": True, "headless": False, "chromium_arg": "--disable-dev-shm-usage"}
     if IS_PROXY:
         print(f"🔗 挂载代理: {proxy_str}")
         sb_kwargs["proxy"] = proxy_str
