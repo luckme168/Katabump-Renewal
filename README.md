@@ -83,7 +83,7 @@
 1. 在你的 Windows 10/11 电脑上安装 Google Chrome，并保持 Windows 用户已登录。
 2. 打开仓库 `Settings -> Actions -> Runners -> New self-hosted runner`，选择 `Windows` 和 `x64`。
 3. 按 GitHub 页面提示下载并解压 Runner，例如放在 `C:\\actions-runner`。在 PowerShell 中进入该目录，运行 GitHub 页面提供的 `config.cmd` 命令注册 Runner。
-4. **不要安装为 Windows 服务。** 在当前已登录的桌面会话中打开 PowerShell，进入 Runner 目录，前台运行 `\\.\\run.cmd`（保持窗口开启）。Windows 不要锁屏或注销，以便看到 Chrome 窗口。
+4. **不要安装为 Windows 服务。** 在当前已登录的桌面会话中打开 PowerShell，进入 Runner 目录，前台运行 `\.\run.cmd`（保持窗口开启）。Windows 不要锁屏或注销，以便看到 Chrome 窗口。
 5. 回到仓库 `Actions -> Katabump Auto Renew -> Run workflow`。任务会在这台 Windows 电脑上运行，Chrome 会可见地打开；由账号所有者亲自完成 Cloudflare 验证，通过后脚本继续登录与续期。
 6. 人工验证最多等待 180 秒；超时或 Cloudflare 明确拒绝时，任务会停止，不会自动点击或绕过挑战。
 
