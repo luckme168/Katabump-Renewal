@@ -270,10 +270,10 @@ def login(sb, email, password) -> bool:
     except Exception:
         pass
     print("📧 填写邮箱...")
-    js_fill_input(sb, 'input[name="email"]', email)
+    sb.type('input[name="email"]', email)
     time.sleep(0.3)
     print("🔑 填写密码...")
-    js_fill_input(sb, 'input[name="password"]', password)
+    sb.type('input[name="password"]', password)
     time.sleep(1)
     print("⏳ 等待 Turnstile 验证框出现...")
     ts_found = False
