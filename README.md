@@ -76,18 +76,16 @@
      - `TG_CHAT_ID`
      - `NODE_ATTEMPTS`（不填默认 3）
 
-### 步骤 3：Windows 桌面人工验证（推荐）
+### 步骤 3：GitHub 云端 Runner 运行
 
-不需要 Linux 图形桌面。手动运行会自动分配到 `[self-hosted, windows, x64]` Runner，并开启人工验证；不需要额外勾选选项。仓库没有匹配的 Runner 时，任务会保持等待状态，不会退回云端无界面 Runner。
+本项目只使用 GitHub-hosted `ubuntu-latest` Runner，不需要配置 Linux/Windows Self-hosted Runner，也不需要本地电脑保持开机。
 
-1. 在你的 Windows 10/11 电脑上安装 Google Chrome，并保持 Windows 用户已登录。
-2. 打开仓库 `Settings -> Actions -> Runners -> New self-hosted runner`，选择 `Windows` 和 `x64`。
-3. 按 GitHub 页面提示下载并解压 Runner，例如放在 `C:\actions-runner`。在 PowerShell 中进入该目录，运行 GitHub 页面提供的 `config.cmd` 命令注册 Runner。
-4. **不要安装为 Windows 服务。** 在当前已登录的桌面会话中打开 PowerShell，进入 Runner 目录，前台运行 `.\run.cmd`（保持窗口开启）。Windows 不要锁屏或注销，以便看到 Chrome 窗口。
-5. 回到仓库 `Actions -> Katabump Auto Renew -> Run workflow`。任务会在这台 Windows 电脑上运行，Chrome 会可见地打开；由账号所有者亲自完成 Cloudflare 验证，通过后脚本继续登录与续期。
-6. 人工验证最多等待 180 秒；超时或 Cloudflare 明确拒绝时，任务会停止，不会自动点击或绕过挑战。
+1. 打开 `Actions` 页。
+2. 选择工作流：`Katabump Auto Renew`。
+3. 点击 `Run workflow`；手动运行和每日定时运行都会使用 GitHub 云端 Ubuntu Runner。
+4. 浏览器在云端通过 Xvfb 虚拟显示环境运行，无法接收用户的真实鼠标操作。
 
-> 手动任务只使用 Windows 桌面 Runner；定时任务仍运行在 GitHub-hosted Ubuntu Runner。Windows 手动验证默认每个账号只尝试一次，避免在同一代理节点上重复重试。
+**Cloudflare 验证限制：** 如果 Katabump 返回 `error=captcha` 或要求交互式 Turnstile，GitHub 云端 Runner 无法替真人完成该挑战。本脚本会保存截图和诊断信息、停止无效的代理重试，并报告 CAPTCHA 错误；不会伪造或绕过验证。若网站持续要求交互验证，需要 Katabump 提供官方 API/自动化登录支持或调整其验证策略，否则仅靠 GitHub 云端 Runner 无法保证登录成功。
 
 ### 步骤 4：定时运行
 
@@ -112,7 +110,7 @@
 
 - Python 3.12（建议）
 - Chrome 浏览器
-- GitHub-hosted 定时运行使用 Ubuntu + Xvfb；人工验证使用已登录、未锁屏的 Windows 桌面 Self-hosted Runner
+- 所有定时和手动运行均使用 GitHub-hosted Ubuntu + Xvfb；不支持 Self-hosted Runner
 
 ### 4.2 安装依赖
 
