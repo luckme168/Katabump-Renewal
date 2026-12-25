@@ -102,6 +102,12 @@ _TURNSTILE_FAILED_JS = """
 
 TURNSTILE_BLOCKED = False
 
+def _has_visible_desktop() -> bool:
+    """Windows runners are interactive when run.cmd is launched in the logged-in desktop session."""
+    if os.name == "nt":
+        return True
+    return bool(os.environ.get("DISPLAY"))
+
 def _manual_turnstile_enabled() -> bool:
     return os.environ.get("MANUAL_TURNSTILE", "false").strip().lower() == "true"
 
@@ -136,10 +142,10 @@ def handle_turnstile(sb) -> bool:
         print("ℹ️ 请从 Actions 手动运行并启用 manual_verification，使用已登录桌面的 Linux Self-hosted Runner。")
         return False
 
-    if not os.environ.get("DISPLAY"):
+    if not _has_visible_desktop():
         TURNSTILE_BLOCKED = True
-        print("❌ MANUAL_TURNSTILE=true，但未检测到 DISPLAY。")
-        print("ℹ️ 请在已登录图形桌面的 Linux 会话中启动 Self-hosted Runner，不要通过 xvfb-run 启动。")
+        print("❌ 人工验证模式未检测到可见桌面。")
+        print("ℹ️ Windows 请从已登录桌面的 PowerShell 前台运行 run.cmd；Linux 请在图形桌面会话中启动 Runner。")
         return False
 
     timeout = _manual_turnstile_timeout()
@@ -222,8 +228,8 @@ def login(sb, email, password) -> bool:
     manual_mode = _manual_turnstile_enabled()
     wait_seconds = _manual_turnstile_timeout() if manual_mode else 30
     if manual_mode:
-        if not os.environ.get("DISPLAY"):
-            print("❌ 人工验证模式需要可见桌面（DISPLAY）；请在已登录桌面的 Linux 会话中启动 Runner。")
+        if not _has_visible_desktop():
+            print("❌ 人工验证模式需要可见桌面；请在已登录的 Windows 或 Linux 桌面会话中前台启动 Runner。")
             return False
         print("🧑‍💻 如出现 Cloudflare 页面，请在可见浏览器中亲自完成验证。")
     print("⏳ 等待登录表单加载...")
@@ -284,16 +290,20 @@ def login(sb, email, password) -> bool:
             break
         time.sleep(1)
     if ts_found:
+        print("ℹ️ 已发现 Turnstile，等待验证通过...")
+    else:
+        print("ℹ️ 尚未检测到 Turnstile 控件")
+    # Manual desktop runs always wait for a valid token before submitting.
+    # This gives the user time to complete a late-loading/embedded challenge.
+    if ts_found or manual_mode:
         if not handle_turnstile(sb):
-            print("❌ 登录界面的 Turnstile 验证失败")
+            print("❌ 登录界面的 Turnstile 验证未通过")
             _dump_turnstile_diag(sb)
             try:
                 sb.save_screenshot("login_turnstile_fail.png")
             except Exception as e:
                 print(f"⚠️ 保存失败截图异常: {e}")
             return False
-    else:
-        print("ℹ️ 未检测到 Turnstile")
     print("🖱️ 敲击回车提交表单...")
     sb.press_keys('input[name="password"]', '\n')
     print("⏳ 等待登录跳转...")
