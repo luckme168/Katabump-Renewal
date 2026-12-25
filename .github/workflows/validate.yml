@@ -1,0 +1,51 @@
+name: Validate source
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install YAML parser
+        run: python -m pip install --disable-pip-version-check PyYAML
+
+      - name: Validate Python and Actions workflows
+        run: |
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          import yaml
+
+          source = Path("main.py").read_text(encoding="utf-8")
+          ast.parse(source, filename="main.py")
+          assert "js_fill_input(" not in source, "stale login helper call remains"
+          assert "_cookie_login" not in source, "Cookie login must remain disabled"
+          assert "KATABUMP_COOKIES" not in source, "Cookie secret must not be used"
+          assert "uc_gui_click_captcha" not in source, "automated challenge interaction must remain disabled"
+          assert "_xdotool_click" not in source, "automated challenge clicks must remain disabled"
+
+          workflow = yaml.safe_load(Path(".github/workflows/renew.yml").read_text(encoding="utf-8"))
+          assert isinstance(workflow, dict), "renew.yml must parse as YAML"
+          assert "jobs" in workflow and "renew" in workflow["jobs"], "renew job missing"
+          renew = workflow["jobs"]["renew"]
+          assert "runs-on" in renew, "renew runner selection missing"
+          assert any(step.get("name") == "Run Renew Script" for step in renew["steps"]), "renew script step missing"
+
+          print("PASS: main.py syntax")
+          print("PASS: no stale helper or Cookie/automated challenge code")
+          print("PASS: renew.yml YAML syntax and required job structure")
+          PY
