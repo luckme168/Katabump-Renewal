@@ -11,8 +11,9 @@ permissions:
 
 jobs:
   renew:
-    # Manual runs use the logged-in Windows desktop; scheduled runs remain hosted.
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["self-hosted", "windows", "x64"]') || 'ubuntu-latest' }}
+    # This repository uses GitHub-hosted runners only.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v4
@@ -21,34 +22,17 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
 
-      - name: Install Linux System & Python Dependencies
-        if: runner.os == 'Linux'
+      - name: Install System & Python Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
-          python -m pip install seleniumbase requests
-          seleniumbase install chromedriver
-
-      - name: Install Windows Python Dependencies
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $chromePaths = @(
-            "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
-            "$env:ProgramFiles(x86)\Google\Chrome\Application\chrome.exe",
-            "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe"
-          )
-          $chrome = $chromePaths | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $chrome) {
-            throw "Google Chrome is required. Install Chrome on this Windows desktop before running the workflow."
-          }
-          Write-Host "Using Chrome: $chrome"
+          sudo apt-get install -y xvfb x11-utils fonts-noto-cjk
+          python -m pip install --upgrade pip
           python -m pip install seleniumbase requests
           seleniumbase install chromedriver
 
       - name: Start Proxy (sing-box)
-        if: runner.os == 'Linux'
         env:
           PROXY_URL: ${{ secrets.PROXY_URL }}
         run: |
@@ -57,110 +41,42 @@ jobs:
             exit 0
           fi
           SINGBOX_VER="1.13.16"
-          echo "Downloading sing-box v${SINGBOX_VER}..."
-          wget -q "https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VER}/sing-box-${SINGBOX_VER}-linux-amd64.tar.gz"
-          tar -xzf "sing-box-${SINGBOX_VER}-linux-amd64.tar.gz"
+          ARCHIVE="sing-box-${SINGBOX_VER}-linux-amd64.tar.gz"
+          wget -q "https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VER}/${ARCHIVE}"
+          tar -xzf "${ARCHIVE}"
           mv "sing-box-${SINGBOX_VER}-linux-amd64/sing-box" ./sing-box
           chmod +x ./sing-box
-          echo "Generating sing-box config from PROXY_URL..."
           python proxy_handler.py
-          echo "Starting sing-box..."
           nohup ./sing-box run -c config.json > singbox.log 2>&1 &
-          sleep 24
-          echo "--- singbox.log ---"
-          cat singbox.log || true
-          echo "--- health check ---"
+          sleep 8
           if ! pgrep -f "./sing-box" > /dev/null; then
-            echo "❌ sing-box process not running"
+            cat singbox.log || true
+            echo "ERROR: sing-box process did not start"
             exit 1
           fi
-          echo "✅ sing-box process alive"
-          echo "--- proxy connectivity test ---"
-          if ! curl -s -m 30 -x http://127.0.0.1:8080 https://api.ip.sb/ip; then
+          echo "Proxy process started"
+          if ! curl --silent --show-error --fail --max-time 30 -x http://127.0.0.1:8080 https://api.ip.sb/ip; then
             echo ""
-            echo "❌ proxy connect FAILED — no reachable node in pool"
+            echo "ERROR: proxy connectivity test failed"
+            cat singbox.log || true
             exit 1
-          else
-            echo ""
-            echo "  <- proxy OK"
-            grep -iE "urltest|selected|node-" singbox.log | tail -5 || true
           fi
+          echo ""
+          echo "Proxy connectivity test passed"
 
-      - name: Start Proxy (sing-box on Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          PROXY_URL: ${{ secrets.PROXY_URL }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:PROXY_URL)) {
-            Write-Host "PROXY_URL not set, skipping sing-box setup."
-            exit 0
-          }
-          $version = "1.13.16"
-          $archive = "sing-box-$version-windows-amd64.zip"
-          $url = "https://github.com/SagerNet/sing-box/releases/download/v$version/$archive"
-          Invoke-WebRequest -Uri $url -OutFile $archive
-          Expand-Archive -Path $archive -DestinationPath ".\sing-box-dist" -Force
-          $exe = Get-ChildItem -Path ".\sing-box-dist" -Filter "sing-box.exe" -Recurse | Select-Object -First 1
-          if (-not $exe) { throw "sing-box.exe was not found in the downloaded archive." }
-          Copy-Item $exe.FullName ".\sing-box.exe" -Force
-          python proxy_handler.py
-          $proc = Start-Process -FilePath ".\sing-box.exe" -ArgumentList @("run", "-c", "config.json") -PassThru -WindowStyle Hidden -RedirectStandardOutput "singbox.log" -RedirectStandardError "singbox-error.log"
-          Start-Sleep -Seconds 8
-          if ($proc.HasExited) {
-            Get-Content "singbox.log" -ErrorAction SilentlyContinue
-            Get-Content "singbox-error.log" -ErrorAction SilentlyContinue
-            throw "sing-box exited before the proxy became available."
-          }
-          $proxyResult = & curl.exe --silent --show-error --fail --max-time 30 --proxy "http://127.0.0.1:8080" "https://api.ip.sb/ip"
-          if ($LASTEXITCODE -ne 0) { throw "Proxy connectivity test failed." }
-          Write-Host "Proxy OK. Egress IP: $proxyResult"
-
-      - name: Run Renew Script (Linux)
-        if: runner.os == 'Linux'
+      - name: Run Renew Script
         env:
           USERS_JSON: ${{ secrets.USERS_JSON }}
           KATABUMP_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
           KATABUMP_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
-          NODE_ATTEMPTS: ${{ github.event_name == 'workflow_dispatch' && '1' || secrets.NODE_ATTEMPTS || '3' }}
-          MANUAL_TURNSTILE: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
-          MANUAL_TURNSTILE_TIMEOUT: 180
+          NODE_ATTEMPTS: ${{ secrets.NODE_ATTEMPTS || '3' }}
+          MANUAL_TURNSTILE: "false"
           PROXY_SERVER: http://127.0.0.1:8080
           IS_PROXY: ${{ secrets.PROXY_URL != '' && 'true' || 'false' }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          if [ "$MANUAL_TURNSTILE" = "true" ]; then
-            if [ -z "${DISPLAY:-}" ]; then
-              echo "ERROR: manual verification requires an active desktop DISPLAY."
-              echo "Start the self-hosted runner from a logged-in Linux desktop session."
-              exit 1
-            fi
-            python3 main.py
-          else
-            xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 main.py
-          fi
-
-      - name: Run Renew Script (Windows desktop)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          USERS_JSON: ${{ secrets.USERS_JSON }}
-          KATABUMP_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
-          KATABUMP_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
-          NODE_ATTEMPTS: ${{ github.event_name == 'workflow_dispatch' && '1' || secrets.NODE_ATTEMPTS || '3' }}
-          MANUAL_TURNSTILE: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
-          MANUAL_TURNSTILE_TIMEOUT: 180
-          PROXY_SERVER: http://127.0.0.1:8080
-          IS_PROXY: ${{ secrets.PROXY_URL != '' && 'true' || 'false' }}
-          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-        run: |
-          if ($env:MANUAL_TURNSTILE -ne "true") {
-            throw "Windows runner is reserved for manual verification runs."
-          }
-          Write-Host "The browser will open on this Windows desktop. Complete Cloudflare verification in the browser window."
-          python main.py
+          xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 main.py
 
       - name: Upload Artifacts
         if: always()
