@@ -80,9 +80,9 @@
 
 1. 打开 `Actions` 页。
 2. 选择工作流：`Katabump Auto Renew`。
-3. 普通运行使用 GitHub-hosted Runner；如果网站返回需要人工完成的 Cloudflare Turnstile，云端无头浏览器无法替你完成验证。
-4. 需要人工验证时，先在一台已登录图形桌面的 Linux 电脑上配置 GitHub Self-hosted Runner，并在该桌面会话的终端中前台运行 Runner（不要作为后台服务启动，也不要使用 Xvfb）。
-5. 点击 `Run workflow`，勾选 `manual_verification`。浏览器会在该 Linux 桌面打开；由账号所有者亲自完成 Cloudflare 验证，通过后脚本继续登录与续期。
+3. 手动运行现在会自动分配到 `[self-hosted, linux, x64]` Runner，并开启人工验证；不再需要勾选额外选项。若仓库没有匹配的 Self-hosted Runner，任务会停留在等待 Runner 状态，不会退回 GitHub-hosted Runner。
+4. 先在一台已登录图形桌面的 Linux 电脑上配置仓库的 GitHub Self-hosted Runner（`Settings -> Actions -> Runners -> New self-hosted runner`），使用 Linux x64 版本。
+5. 在该桌面会话的终端中前台运行 Runner（运行 `./run.sh`；不要作为后台服务启动，也不要使用 Xvfb）。浏览器会在该 Linux 桌面打开；由账号所有者亲自完成 Cloudflare 验证，通过后脚本继续登录与续期。
 6. 人工验证最多等待 180 秒；超时或 Cloudflare 明确拒绝时，任务会停止，不会自动点击或绕过挑战。
 
 ### 步骤 4：定时运行
