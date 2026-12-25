@@ -43,11 +43,12 @@ jobs:
           assert "jobs" in workflow and "renew" in workflow["jobs"], "renew job missing"
           renew = workflow["jobs"]["renew"]
           assert "runs-on" in renew, "renew runner selection missing"
-          assert "fromJSON('[\"self-hosted\", \"linux\", \"x64\"]')" in renew["runs-on"], "manual runs must target a Linux desktop runner"
-          run_step = next((step for step in renew["steps"] if step.get("name") == "Run Renew Script"), None)
-          assert run_step is not None, "renew script step missing"
+          assert "fromJSON('[\"self-hosted\", \"windows\", \"x64\"]')" in renew["runs-on"], "manual runs must target a Windows desktop runner"
+          windows_step = next((step for step in renew["steps"] if step.get("name") == "Run Renew Script (Windows desktop)"), None)
+          assert windows_step is not None, "Windows desktop renew step missing"
           manual_expr = "$" + "{{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}"
-          assert run_step["env"]["MANUAL_TURNSTILE"] == manual_expr, "manual dispatch must enable human verification"
+          assert windows_step["env"]["MANUAL_TURNSTILE"] == manual_expr, "manual dispatch must enable human verification"
+          assert "Install Windows Python Dependencies" in [step.get("name") for step in renew["steps"]], "Windows dependency setup missing"
 
           print("PASS: main.py syntax")
           print("PASS: no stale helper or Cookie/automated challenge code")
