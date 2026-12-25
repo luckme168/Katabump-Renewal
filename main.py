@@ -19,8 +19,7 @@ def load_accounts():
         email = os.environ.get("KATABUMP_EMAIL", "")
         pwd   = os.environ.get("KATABUMP_PASSWORD", "")
         if email:
-            return [{"email": email, "password": pwd,
-                     "cookies": os.environ.get("KATABUMP_COOKIES", "")}]
+            return [{"email": email, "password": pwd}]
         print("❌ 未配置 USERS_JSON 或 KATABUMP_EMAIL/KATABUMP_PASSWORD")
         return []
     try:
@@ -30,8 +29,6 @@ def load_accounts():
             accounts.append({
                 "email": u.get("username") or u.get("email") or "",
                 "password": u.get("password") or "",
-                "cookies": u.get("cookies") or "",
-                "user_agent": u.get("user_agent") or "",
             })
         return [a for a in accounts if a["email"]]
     except Exception as e:
@@ -76,286 +73,114 @@ def send_tg_message(status_icon, status_text, time_left=""):
     except Exception as e:
         print(f"⚠️ Telegram 通知发送异常: {e}")
 
-_EXPAND_JS = """
-(function() {
-    var ts = document.querySelector('input[name="cf-turnstile-response"]');
-    if (!ts) return 'no-turnstile';
-    var el = ts;
-    for (var i = 0; i < 20; i++) {
-        el = el.parentElement;
-        if (!el) break;
-        var s = window.getComputedStyle(el);
-        if (s.overflow === 'hidden' || s.overflowX === 'hidden' || s.overflowY === 'hidden')
-            el.style.overflow = 'visible';
-        el.style.minWidth = 'max-content';
-    }
-    document.querySelectorAll('iframe').forEach(function(f){
-        if (f.src && f.src.includes('challenges.cloudflare.com')) {
-            f.style.width = '300px'; f.style.height = '65px';
-            f.style.minWidth = '300px';
-            f.style.visibility = 'visible'; f.style.opacity = '1';
-        }
-    });
-    return 'done';
-})()
-"""
-
 _EXISTS_JS = """
-(function(){
-    return document.querySelector('input[name="cf-turnstile-response"]') !== null;
+(function () {
+    return !!document.querySelector(
+        'input[name="cf-turnstile-response"], .cf-turnstile, [class*="cf-turnstile"]'
+    );
 })()
 """
 
 _SOLVED_JS = """
-(function(){
-    var i = document.querySelector('input[name="cf-turnstile-response"]');
-    return !!(i && i.value && i.value.length > 20);
+(function () {
+    var input = document.querySelector('input[name="cf-turnstile-response"]');
+    return !!(input && input.value && input.value.length > 20);
 })()
 """
 
 _TURNSTILE_FAILED_JS = """
-(function(){
+(function () {
     if (document.querySelector('.cf-turnstile-feedback')) return true;
     var frames = document.querySelectorAll('iframe');
-    for (var i = 0; i < frames.length; i++){
-        var s = frames[i].src || '';
-        if (s.indexOf('/failure') > -1 || s.indexOf('feedback') > -1) return true;
+    for (var i = 0; i < frames.length; i++) {
+        var src = frames[i].src || '';
+        if (src.indexOf('/failure') > -1 || src.indexOf('feedback') > -1) return true;
     }
     return false;
 })()
 """
 
-_WININFO_JS = """
-(function(){
-    return {
-        sx: window.screenX || 0,
-        sy: window.screenY || 0,
-        oh: window.outerHeight,
-        ih: window.innerHeight
-    };
-})()
-"""
+TURNSTILE_BLOCKED = False
 
-_TURNSTILE_BBOX_JS = """
-(function(){
-    function expand(f){
-        f.style.width='300px'; f.style.height='80px';
-        f.style.minWidth='300px'; f.style.minHeight='80px';
-        f.style.visibility='visible'; f.style.opacity='1';
-        f.style.zIndex='9999';
-        var p=f.parentElement, guard=0;
-        while(p && guard<14){ p.style.overflow='visible'; p=p.parentElement; guard++; }
-        var r=f.getBoundingClientRect();
-        return { x: Math.round(r.left), y: Math.round(r.top),
-                 w: Math.round(r.width), h: Math.round(r.height) };
-    }
-    if (!window.frames) return null;
-    var frames = document.querySelectorAll('iframe');
-    for (var i=0;i<frames.length;i++){
-        var f=frames[i]; var src=f.src||'';
-        if ((f.id && /-fr$/.test(f.id)) || src.indexOf('/failure')>-1 || src.indexOf('feedback')>-1)
-            continue;
-        if (src.indexOf('challenges.cloudflare.com')>-1 || src.indexOf('/turnstile/')>-1){
-            var r=f.getBoundingClientRect();
-            if (r.width>0 && r.height>0) return expand(f);
-        }
-    }
-    var q = document.querySelector(
-        '[class*="cf-turnstile"] iframe, [id*="turnstile"] iframe, '+
-        '[class*="turnstile"] iframe, .cf-turnstile-wrapper iframe'
-    );
-    if (q && !(q.id && /-fr$/.test(q.id))) return expand(q);
-    return null;
-})()
-"""
+def _manual_turnstile_enabled() -> bool:
+    return os.environ.get("MANUAL_TURNSTILE", "false").strip().lower() == "true"
 
-# 新版 Turnstile 把 iframe 放进 closed shadow root，顶层 DOM 查不到 iframe，
-# 但承载它的 .cf-turnstile 容器仍留在 light DOM，可据此定位复选框。
-_TURNSTILE_CONTAINER_BBOX_JS = """
-(function(){
-    var hosts = document.querySelectorAll('.cf-turnstile, [class*="cf-turnstile"]');
-    for (var i = 0; i < hosts.length; i++){
-        var el = hosts[i];
-        var r = el.getBoundingClientRect();
-        if (r.width > 50 && r.height > 20)
-            return { x: Math.round(r.left), y: Math.round(r.top),
-                     w: Math.round(r.width), h: Math.round(r.height) };
-    }
-    return null;
-})()
-"""
-
-_SCROLL_TURNSTILE_JS = """
-(function(){
-    var el = document.querySelector('.cf-turnstile, [class*="cf-turnstile"]');
-    if (el) el.scrollIntoView({block: "center", inline: "center"});
-    return !!el;
-})()
-"""
-
-_IFRAME_MAP_JS = """
-(function(){
-    var out=[];
-    var frames=document.querySelectorAll('iframe');
-    for (var i=0;i<frames.length;i++){
-        var f=frames[i], r=f.getBoundingClientRect();
-        out.push({ src:(f.src||'').slice(0,80),
-                   x:Math.round(r.left), y:Math.round(r.top),
-                   w:Math.round(r.width), h:Math.round(r.height) });
-    }
-    return JSON.stringify(out);
-})()
-"""
-
-def js_fill_input(sb, selector: str, text: str):
-    safe_text = text.replace('\\', '\\\\').replace('"', '\\"')
-    sb.execute_script(f"""
-    (function(){{
-        var el = document.querySelector('{selector}');
-        if (!el) return;
-        var nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
-        if (nativeInputValueSetter) {{
-            nativeInputValueSetter.call(el, "{safe_text}");
-        }} else {{
-            el.value = "{safe_text}";
-        }}
-        el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-        el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-    }})()
-    """)
-
-def _activate_window():
-    for cls in ["chrome", "chromium", "Chromium", "Chrome", "google-chrome"]:
-        try:
-            r = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", cls], capture_output=True, text=True, timeout=3)
-            wids = [w for w in r.stdout.strip().split("\n") if w.strip()]
-            if wids:
-                subprocess.run(["xdotool", "windowactivate", "--sync", wids[0]], timeout=3, stderr=subprocess.DEVNULL)
-                time.sleep(0.2)
-                return
-        except Exception:
-            pass
+def _manual_turnstile_timeout() -> int:
     try:
-        subprocess.run(["xdotool", "getactivewindow", "windowactivate"], timeout=3, stderr=subprocess.DEVNULL)
-    except Exception:
-        pass
+        return max(30, int(os.environ.get("MANUAL_TURNSTILE_TIMEOUT", "180")))
+    except (TypeError, ValueError):
+        return 180
 
-def _xdotool_click(x: int, y: int):
-    _activate_window()
-    try:
-        # 模仿真人鼠标：沿二次贝塞尔曲线分步移动，带抖动和悬停，避免瞬间跳转点击
-        pos = subprocess.run(["xdotool", "getmouselocation", "--shell"], capture_output=True, text=True, timeout=2).stdout
-        cur = dict(line.split("=", 1) for line in pos.splitlines() if "=" in line)
-        x0 = int(cur.get("X", x))
-        y0 = int(cur.get("Y", y))
-        import random
-        cpx = (x0 + x) / 2 + random.randint(-40, 40)
-        cpy = (y0 + y) / 2 + random.randint(-40, 40)
-        steps = 18
-        for i in range(1, steps + 1):
-            t = i / steps
-            mx = int((1 - t) ** 2 * x0 + 2 * (1 - t) * t * cpx + t * t * x)
-            my = int((1 - t) ** 2 * y0 + 2 * (1 - t) * t * cpy + t * t * y)
-            subprocess.run(["xdotool", "mousemove", str(mx), str(my)], timeout=2, stderr=subprocess.DEVNULL)
-            time.sleep(0.02 + random.random() * 0.015)
-        time.sleep(0.35)
-        subprocess.run(["xdotool", "mousemove", "--sync", str(x), str(y)], timeout=2, stderr=subprocess.DEVNULL)
-        time.sleep(0.12)
-        subprocess.run(["xdotool", "click", "1"], timeout=2, stderr=subprocess.DEVNULL)
-    except Exception:
-        os.system(f"xdotool mousemove {x} {y} click 1 2>/dev/null")
+def handle_turnstile(sb) -> bool:
+    """Wait for a real person to complete the visible Cloudflare challenge."""
+    global TURNSTILE_BLOCKED
 
-def _wait_turnstile_token(sb, seconds: float) -> bool:
-    deadline = time.time() + seconds
-    while time.time() < deadline:
+    if sb.execute_script(_SOLVED_JS):
+        print("✅ Turnstile token 已由页面正常生成")
+        return True
+
+    if _turnstile_failed(sb):
+        TURNSTILE_BLOCKED = True
+        print("❌ Cloudflare 已明确返回验证失败；停止自动重试。")
+        return False
+
+    if not _manual_turnstile_enabled():
+        TURNSTILE_BLOCKED = True
+        print("❌ 当前运行环境不能人工操作浏览器。")
+        print("ℹ️ 请从 Actions 手动运行并启用 manual_verification，使用已登录桌面的 Linux Self-hosted Runner。")
+        return False
+
+    if not os.environ.get("DISPLAY"):
+        TURNSTILE_BLOCKED = True
+        print("❌ MANUAL_TURNSTILE=true，但未检测到 DISPLAY。")
+        print("ℹ️ 请在已登录图形桌面的 Linux 会话中启动 Self-hosted Runner，不要通过 xvfb-run 启动。")
+        return False
+
+    timeout = _manual_turnstile_timeout()
+    print("🧑‍💻 请在当前可见浏览器窗口中亲自完成 Cloudflare 验证。")
+    print(f"⏳ 最多等待 {timeout} 秒；通过后脚本会自动继续登录。")
+    deadline = time.monotonic() + timeout
+
+    while time.monotonic() < deadline:
         try:
             if sb.execute_script(_SOLVED_JS):
+                print("✅ 检测到有效 Turnstile token，继续登录。")
                 return True
-            if sb.execute_script(_TURNSTILE_FAILED_JS):
+            if _turnstile_failed(sb):
+                TURNSTILE_BLOCKED = True
+                print("❌ Cloudflare 返回验证失败；请检查页面提示后重新发起一次人工运行。")
                 return False
-        except Exception:
+        except Exception as exc:
+            TURNSTILE_BLOCKED = True
+            print(f"❌ 检查验证状态时浏览器发生异常：{exc}")
             return False
-        time.sleep(0.4)
+        time.sleep(1)
+
+    TURNSTILE_BLOCKED = True
+    print("❌ 等待人工验证超时；未提交登录表单。")
     return False
-
-def _turnstile_failed(sb) -> bool:
-    try:
-        return bool(sb.execute_script(_TURNSTILE_FAILED_JS))
-    except Exception:
-        return False
-
-def _turnstile_screen_point(sb, bbox, mode: str = "left"):
-    try:
-        wi = sb.execute_script(_WININFO_JS)
-    except Exception:
-        wi = {"sx": 0, "sy": 0, "oh": 800, "ih": 768}
-    bar = wi.get("oh", 800) - wi.get("ih", 768)
-    w = int(bbox["w"])
-    # 控件宽度随 data-size=flexible 扩展为整行时，真正的 300px Turnstile 框可能
-    # 在容器内左对齐或居中；分别尝试几个候选位置。
-    if mode == "left":
-        dx = 24
-    elif mode == "left300":
-        dx = max(10, (w - 300) // 2 + 30)
-    elif mode == "mid300":
-        dx = max(10, (w - 300) // 2 + 150)
-    elif mode == "mid":
-        dx = w // 2
-    else:
-        dx = max(10, w - 30)
-    cx = bbox["x"] + wi.get("sx", 0) + dx
-    cy = bbox["y"] + wi.get("sy", 0) + bar + max(24, int(bbox["h"]) // 2)
-    return cx, cy
-
-def _click_turnstile_container(sb, mode: str = "left", wait_seconds: float = 4.0) -> bool:
-    """点击 light DOM 里的 .cf-turnstile 容器，兼容 closed shadow root 内的 iframe。"""
-    try:
-        sb.execute_script(_SCROLL_TURNSTILE_JS)
-        time.sleep(0.4)
-        bbox = sb.execute_script(_TURNSTILE_CONTAINER_BBOX_JS)
-    except Exception:
-        return False
-    if not bbox:
-        time.sleep(1.5)
-        return False
-    cx, cy = _turnstile_screen_point(sb, bbox, mode)
-    print(f"🖱️ [S] xdotool 点击 Turnstile 容器 ({cx}, {cy}) mode={mode} box={bbox}")
-    _xdotool_click(cx, cy)
-    return _wait_turnstile_token(sb, wait_seconds)
 
 def _dump_turnstile_diag(sb):
     try:
         os.makedirs("screenshots", exist_ok=True)
         info = sb.execute_script("""
-        (function(){
-            function rect(el){
-                if(!el) return null;
-                var r=el.getBoundingClientRect(), s=window.getComputedStyle(el);
-                return {tag:el.tagName, cls:String(el.className||'').slice(0,80),
-                        x:Math.round(r.left), y:Math.round(r.top),
-                        w:Math.round(r.width), h:Math.round(r.height),
-                        display:s.display, visibility:s.visibility,
-                        opacity:s.opacity, bg:s.backgroundColor, color:s.color};
-            }
-            var host=document.querySelector('.cf-turnstile');
-            var kids=[];
-            if(host) for(var i=0;i<host.children.length;i++) kids.push(rect(host.children[i]));
-            var probes=[30,300,500,600,640,700,900].map(function(x){
-                var el=document.elementFromPoint(x, 380);
-                return {x:x, el:el?el.tagName+'.'+String(el.className||'').slice(0,60):null};
-            });
-            return {url:location.href, title:document.title,
-                    iw:innerWidth, ih:innerHeight, sy:window.scrollY,
-                    host:rect(host), kids:kids, probes:probes,
-                    innerHTML: host?host.innerHTML.slice(0,2000):'',
-                    html: document.documentElement.outerHTML.slice(0,30000)};
+        (function () {
+            var input = document.querySelector('input[name="cf-turnstile-response"]');
+            return {
+                url: location.href,
+                title: document.title,
+                turnstilePresent: !!document.querySelector(
+                    'input[name="cf-turnstile-response"], .cf-turnstile, [class*="cf-turnstile"]'
+                ),
+                tokenPresent: !!(input && input.value && input.value.length > 20)
+            };
         })()
         """)
         with open("screenshots/turnstile_diag.json", "w", encoding="utf-8") as f:
-            json.dump(info, f, ensure_ascii=False, indent=1)
+            json.dump(info, f, ensure_ascii=False, indent=2)
         print("📄 Turnstile 诊断已写入 screenshots/turnstile_diag.json")
-    except Exception as e:
-        print(f"⚠️ 导出 Turnstile 诊断异常: {e}")
+    except Exception as exc:
+        print(f"⚠️ 导出 Turnstile 诊断异常: {exc}")
 
 def _restart_proxy():
     if not os.path.exists("sing-box"):
@@ -384,197 +209,40 @@ def _restart_proxy():
     except Exception:
         pass
 
-def _switch_to_turnstile_frame(sb):
-    try:
-        el = sb.driver.execute_script("""
-        (function(){
-            var frames = document.querySelectorAll('iframe');
-            for (var i = 0; i < frames.length; i++){
-                var f = frames[i], s = f.src || '';
-                if (s.indexOf('challenges.cloudflare.com') > -1 ||
-                    s.indexOf('turnstile') > -1) return f;
-            }
-            var q = document.querySelector(
-                '[class*="cf-turnstile"], [id*="turnstile"]');
-            if (q){ var qf = q.querySelector('iframe'); if (qf) return qf; }
-            return null;
-        })()
-        """)
-        if el is None:
-            return False
-        sb.driver.switch_to.frame(el)
-        return True
-    except Exception:
-        return False
-
-def handle_turnstile(sb) -> bool:
-    print("🔍 处理 Cloudflare Turnstile 验证...")
-    time.sleep(2)
-    if sb.execute_script(_SOLVED_JS):
-        print("✅ 已静默通过")
-        return True
-    if _turnstile_failed(sb):
-        print("❌ Cloudflare 已返回 Turnstile failure（当前 IP/浏览器被判定为风险环境）")
-        return False
-    try:
-        fm = sb.execute_script(_IFRAME_MAP_JS)
-        print(f"  📄 页面 iframe: {fm}")
-    except Exception:
-        pass
-    for _ in range(3):
-        try: sb.execute_script(_EXPAND_JS)
-        except Exception: pass
-        time.sleep(0.5)
-    for attempt in range(1):
-        for mode in ("left300", "left", "mid", "mid300", "right"):
-            if sb.execute_script(_SOLVED_JS):
-                print("✅ Turnstile 通过（S 前缀检查）")
-                return True
-            if _click_turnstile_container(sb, mode=mode):
-                print(f"✅ Turnstile 通过（S {mode} 第 {attempt + 1} 轮）")
-                return True
-            if _turnstile_failed(sb):
-                print(f"❌ Turnstile 返回 failure，停止点击（mode={mode}）")
-                return False
-            print(f"  ⚠️ [S] {mode} 第 {attempt + 1} 轮未通过")
-    for attempt in range(2):
-        if sb.execute_script(_SOLVED_JS):
-            print(f"✅ Turnstile 通过（A 第 {attempt + 1} 次）")
-            return True
-        print(f"🖱️ [A] 第 {attempt + 1}/2 次调用 uc_gui_click_captcha...")
-        try:
-            if attempt == 0:
-                sb.uc_gui_click_captcha()
-            else:
-                sb.uc_gui_click_cf(frame="iframe", retry=True, blind=True)
-        except Exception as e:
-            print(f"⚠️ [A] 调用异常: {e}")
-        solved = False
-        for _ in range(8):
-            time.sleep(0.5)
-            if sb.execute_script(_SOLVED_JS):
-                solved = True
-                break
-        if solved:
-            print(f"✅ Turnstile 通过（A 第 {attempt + 1} 次）")
-            return True
-        if _turnstile_failed(sb):
-            print("❌ Turnstile 返回 failure，停止点击")
-            return False
-    for attempt in range(4):
-        if sb.execute_script(_SOLVED_JS):
-            print("✅ Turnstile 通过（B 前缀检查）")
-            return True
-        if _turnstile_failed(sb):
-            print("❌ Turnstile 返回 failure，停止点击")
-            return False
-        bbox = None
-        try:
-            bbox = sb.execute_script(_TURNSTILE_BBOX_JS)
-        except Exception:
-            bbox = None
-        if not bbox:
-            try:
-                sb.execute_script(_SCROLL_TURNSTILE_JS)
-                time.sleep(0.3)
-                bbox = sb.execute_script(_TURNSTILE_CONTAINER_BBOX_JS)
-            except Exception:
-                bbox = None
-        if not bbox:
-            print("⚠️ [B] 未定位到 Turnstile 控件，稍等重试...")
-            time.sleep(2)
-            continue
-        try:
-            wi = sb.execute_script(_WININFO_JS)
-        except Exception:
-            wi = {"sx": 0, "sy": 0, "oh": 800, "ih": 768}
-        bar = wi.get("oh", 800) - wi.get("ih", 768)
-        cx = bbox["x"] + wi.get("sx", 0) + 30
-        cy = bbox["y"] + wi.get("sy", 0) + bar + max(28, int(bbox["h"]) // 2)
-        print(f"🖱️ [B] xdotool 点击复选框 ({cx}, {cy})  bbox={bbox}")
-        _xdotool_click(cx, cy)
-        solved = False
-        for _ in range(8):
-            time.sleep(0.5)
-            if sb.execute_script(_SOLVED_JS):
-                solved = True
-                break
-        if solved:
-            print(f"✅ Turnstile 通过（B 第 {attempt + 1} 次）")
-            return True
-        print(f"  ⚠️ [B] 第 {attempt + 1} 次未通过")
-    for attempt in range(3):
-        if sb.execute_script(_SOLVED_JS):
-            print("✅ Turnstile 通过（C 前缀检查）")
-            return True
-        if _turnstile_failed(sb):
-            print("❌ Turnstile 返回 failure，停止点击")
-            return False
-        print(f"🖱️ [C] 第 {attempt + 1}/3 切入 iframe 尝试...")
-        if not _switch_to_turnstile_frame(sb):
-            print("  ⚠️ [C] 未找到 Turnstile iframe")
-            try:
-                sb.driver.switch_to.default_content()
-            except Exception:
-                return False
-            time.sleep(2)
-            continue
-        try:
-            cb = sb.driver.execute_script("""
-            (function(){
-                var cands = document.querySelectorAll(
-                    '[role="checkbox"], input[type="checkbox"],'+
-                    '[class*="checkbox"], [class*="btn-check"]'
-                );
-                for (var i = 0; i < cands.length; i++){
-                    var e = cands[i]; var r = e.getBoundingClientRect();
-                    if (r.width > 0 && r.height > 0) return e;
-                }
-                return null;
-            })()
-            """)
-            if cb is not None:
-                sb.driver.execute_script("arguments[0].focus(); arguments[0].click();", cb)
-                print("    [C] 已 click 复选框元素")
-            else:
-                sb.driver.switch_to.active_element.send_keys(" ")
-                print("    [C] 未找到复选框元素，发送空格键")
-        except Exception as e:
-            print(f"    ⚠️ [C] 异常: {e}")
-        finally:
-            try:
-                sb.driver.switch_to.default_content()
-            except Exception:
-                return False
-        solved = False
-        for _ in range(6):
-            time.sleep(1)
-            if sb.execute_script(_SOLVED_JS):
-                solved = True
-                break
-        if solved:
-            print(f"✅ Turnstile 通过（C 第 {attempt + 1} 次）")
-            return True
-    print("  ❌ Turnstile A/B/C 策略均失败")
-    return False
-
 def login(sb, email, password) -> bool:
     print(f"🌐 打开登录页面: {BASE_URL}/auth/login")
-    sb.uc_open_with_reconnect(BASE_URL + "/auth/login", reconnect_time=8)
-    time.sleep(6)
-    print("⏳ 等待 Cloudflare 验证通过...")
-    cf_passed = False
-    for i in range(30):
-        page_src = sb.get_page_source() or ""
-        if 'input[name="email"]' in page_src.lower() or 'name="email"' in page_src.lower():
-            cf_passed = True
-            print(f"✅ Cloudflare 验证已通过（{i+1}s）")
-            break
+    sb.open(BASE_URL + "/auth/login")
+    manual_mode = _manual_turnstile_enabled()
+    wait_seconds = _manual_turnstile_timeout() if manual_mode else 30
+    if manual_mode:
+        if not os.environ.get("DISPLAY"):
+            print("❌ 人工验证模式需要可见桌面（DISPLAY）；请在已登录桌面的 Linux 会话中启动 Runner。")
+            return False
+        print("🧑‍💻 如出现 Cloudflare 页面，请在可见浏览器中亲自完成验证。")
+    print("⏳ 等待登录表单加载...")
+    form_loaded = False
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        try:
+            page_src = sb.get_page_source() or ""
+            if 'name="email"' in page_src.lower():
+                form_loaded = True
+                print("✅ 登录表单已加载")
+                break
+        except Exception:
+            pass
         time.sleep(1)
-    if not cf_passed:
-        print("⚠️ Cloudflare 验证可能未通过，继续尝试...")
+    if not form_loaded:
+        print("❌ 登录表单未加载；Cloudflare 可能仍在等待验证，或拒绝了当前访问。")
+        print(f"  当前 URL: {sb.get_current_url()}")
+        print(f"  当前标题: {sb.get_title() or ''}")
+        try:
+            sb.save_screenshot("login_load_fail.png")
+        except Exception:
+            pass
+        return False
     try:
-        sb.wait_for_element('input[name="email"]', timeout=15)
+        sb.wait_for_element('input[name="email"]', timeout=10)
     except Exception:
         try:
             sb.wait_for_element('input[name="Email"]', timeout=5)
@@ -776,99 +444,23 @@ def renew_server(sb):
     _confirm_second_renew(sb)
     _check_renew_result(sb)
 
-def _parse_cookies(raw):
-    """支持 Cookie 头字符串（a=1; b=2）或 [{name,value}, ...] JSON。"""
-    raw = (raw or "").strip()
-    if not raw:
-        return []
-    if raw.startswith("["):
-        try:
-            items = json.loads(raw)
-            return [(str(i["name"]), str(i["value"])) for i in items
-                    if isinstance(i, dict) and i.get("name") and i.get("value")]
-        except Exception:
-            return []
-    out = []
-    for part in raw.split(";"):
-        if "=" in part:
-            k, v = part.split("=", 1)
-            if k.strip() and v.strip():
-                out.append((k.strip(), v.strip()))
-    return out
-
-def _cookie_login(sb, raw) -> bool:
-    """把导出 Cookie 写入浏览器，直接进入 Dashboard，跳过登录和 Turnstile。"""
-    cookies = _parse_cookies(raw)
-    if not cookies:
-        return False
-    try:
-        sb.uc_open_with_reconnect(BASE_URL + "/auth/login", reconnect_time=6)
-        time.sleep(2)
-    except Exception as e:
-        print(f"⚠️ 打开登录页以写入 Cookie 失败: {e}")
-        return False
-    added = 0
-    for name, value in cookies:
-        ok = False
-        for domain in ("dashboard.katabump.com", ".katabump.com"):
-            try:
-                sb.driver.add_cookie({
-                    "name": name, "value": value, "path": "/",
-                    "domain": domain, "secure": True,
-                })
-                ok = True
-                break
-            except Exception:
-                continue
-        if ok:
-            added += 1
-        else:
-            print(f"⚠️ 设置 Cookie {name} 失败")
-    if added == 0:
-        return False
-    print(f"🍪 已写入 {added} 个 Cookie，打开 Dashboard...")
-    try:
-        sb.uc_open_with_reconnect(BASE_URL + "/dashboard", reconnect_time=8)
-    except Exception as e:
-        print(f"⚠️ 打开 Dashboard 异常: {e}")
-        return False
-    time.sleep(5)
-    url = (sb.get_current_url() or "").split("?")[0].lower()
-    if url.startswith(BASE_URL.lower() + "/auth/login"):
-        print("⚠️ Cookie 会话被服务器拒绝（跳回登录页）")
-        return False
-    if "/dashboard" not in url:
-        print(f"⚠️ Cookie 登录未进入 Dashboard: {url}")
-        return False
-    print(f"✅ Cookie 登录成功: {url}")
-    return True
-
-def _run_account(sb_kwargs, email, pwd, cookies="", user_agent="") -> bool:
+def _run_account(sb_kwargs, email, pwd) -> bool:
     global CURRENT_EMAIL
     CURRENT_EMAIL = email
     print("🚀 启动浏览器...")
-    if user_agent:
-        sb_kwargs = dict(sb_kwargs, agent=user_agent)
     try:
         with SB(**sb_kwargs) as sb:
             try:
                 sb.open("https://api.ip.sb/ip")
-                print(f"📍  当前出口IP: {sb.get_text('body')}")
+                print(f"📍 当前出口IP: {sb.get_text('body')}")
             except Exception:
                 pass
-            if cookies:
-                print("🍪 尝试使用 Cookie 会话登录...")
-                if _cookie_login(sb, cookies):
-                    renew_server(sb)
-                    return True
-                print("⚠️ Cookie 会话无效，回退账号密码登录")
             if login(sb, email, pwd):
                 renew_server(sb)
                 return True
-            else:
-                print("\n❌ 登录失败，终止该账号续期操作。")
-                send_tg_message("❌", "登录失败", "未知")
-                return False
+            print("\n❌ 登录失败，终止该账号续期操作。")
+            send_tg_message("❌", "登录失败", "请检查登录页面及 Cloudflare 验证状态")
+            return False
     except Exception as e:
         print(f"\n❌ 账号 {email} 处理异常: {e}")
         send_tg_message("❌", f"处理异常: {e}", "未知")
@@ -883,7 +475,7 @@ def main():
         raise SystemExit(1)
     IS_PROXY = os.environ.get("IS_PROXY", "false").lower() == "true"
     proxy_str = os.environ.get("PROXY_SERVER", "").strip() or "http://127.0.0.1:8080"
-    sb_kwargs = {"uc": True, "headless": False, "chromium_arg": "--disable-dev-shm-usage"}
+    sb_kwargs = {"headless": False, "chromium_arg": "--disable-dev-shm-usage"}
     if IS_PROXY:
         print(f"🔗 挂载代理: {proxy_str}")
         sb_kwargs["proxy"] = proxy_str
@@ -895,8 +487,6 @@ def main():
     for idx, acc in enumerate(ACCOUNTS, 1):
         email = acc["email"]
         pwd   = acc["password"]
-        cookies = acc.get("cookies") or ""
-        user_agent = acc.get("user_agent") or ""
         print("\n" + "=" * 25)
         print(f"  处理账号 {idx}/{len(ACCOUNTS)}: {email}")
         print("=" * 25)
@@ -905,8 +495,12 @@ def main():
             print(f"  ── 节点尝试 {attempt}/{max_attempts} ──")
             if attempt > 1:
                 _restart_proxy()
-            if _run_account(sb_kwargs, email, pwd, cookies, user_agent):
+            TURNSTILE_BLOCKED = False
+            if _run_account(sb_kwargs, email, pwd):
                 acc_ok = True
+                break
+            if TURNSTILE_BLOCKED:
+                print("ℹ️ Turnstile 验证问题不再通过切换代理自动重试。")
                 break
         if acc_ok:
             ok_count += 1
