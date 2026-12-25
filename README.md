@@ -76,14 +76,18 @@
      - `TG_CHAT_ID`
      - `NODE_ATTEMPTS`（不填默认 3）
 
-### 步骤 3：手动首次运行
+### 步骤 3：Windows 桌面人工验证（推荐）
 
-1. 打开 `Actions` 页。
-2. 选择工作流：`Katabump Auto Renew`。
-3. 手动运行现在会自动分配到 `[self-hosted, linux, x64]` Runner，并开启人工验证；不再需要勾选额外选项。若仓库没有匹配的 Self-hosted Runner，任务会停留在等待 Runner 状态，不会退回 GitHub-hosted Runner。
-4. 先在一台已登录图形桌面的 Linux 电脑上配置仓库的 GitHub Self-hosted Runner（`Settings -> Actions -> Runners -> New self-hosted runner`），使用 Linux x64 版本。
-5. 在该桌面会话的终端中前台运行 Runner（运行 `./run.sh`；不要作为后台服务启动，也不要使用 Xvfb）。浏览器会在该 Linux 桌面打开；由账号所有者亲自完成 Cloudflare 验证，通过后脚本继续登录与续期。
+不需要 Linux 图形桌面。手动运行会自动分配到 `[self-hosted, windows, x64]` Runner，并开启人工验证；不需要额外勾选选项。仓库没有匹配的 Runner 时，任务会保持等待状态，不会退回云端无界面 Runner。
+
+1. 在你的 Windows 10/11 电脑上安装 Google Chrome，并保持 Windows 用户已登录。
+2. 打开仓库 `Settings -> Actions -> Runners -> New self-hosted runner`，选择 `Windows` 和 `x64`。
+3. 按 GitHub 页面提示下载并解压 Runner，例如放在 `C:\\actions-runner`。在 PowerShell 中进入该目录，运行 GitHub 页面提供的 `config.cmd` 命令注册 Runner。
+4. **不要安装为 Windows 服务。** 在当前已登录的桌面会话中打开 PowerShell，进入 Runner 目录，前台运行 `\\.\\run.cmd`（保持窗口开启）。Windows 不要锁屏或注销，以便看到 Chrome 窗口。
+5. 回到仓库 `Actions -> Katabump Auto Renew -> Run workflow`。任务会在这台 Windows 电脑上运行，Chrome 会可见地打开；由账号所有者亲自完成 Cloudflare 验证，通过后脚本继续登录与续期。
 6. 人工验证最多等待 180 秒；超时或 Cloudflare 明确拒绝时，任务会停止，不会自动点击或绕过挑战。
+
+> 手动任务只使用 Windows 桌面 Runner；定时任务仍运行在 GitHub-hosted Ubuntu Runner。Windows 手动验证默认每个账号只尝试一次，避免在同一代理节点上重复重试。
 
 ### 步骤 4：定时运行
 
@@ -108,7 +112,7 @@
 
 - Python 3.12（建议）
 - Chrome 浏览器
-- 普通云端运行可使用 Xvfb；人工验证模式需要 Linux 图形桌面和有效的 DISPLAY
+- GitHub-hosted 定时运行使用 Ubuntu + Xvfb；人工验证使用已登录、未锁屏的 Windows 桌面 Self-hosted Runner
 
 ### 4.2 安装依赖
 
