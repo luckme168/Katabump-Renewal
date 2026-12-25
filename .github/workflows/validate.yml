@@ -50,6 +50,12 @@ jobs:
           assert "xvfb-run" in run_step["run"], "GitHub-hosted browser must run under Xvfb"
           assert "def _login_error_code" in source and "error_code in (\"captcha\", \"turnstile\", \"challenge\")" in source, "server-side CAPTCHA errors must be classified"
           assert "TURNSTILE_BLOCKED = True" in source, "CAPTCHA failures must stop automatic retries"
+          for js_name in ("_EXISTS_JS", "_SOLVED_JS", "_TURNSTILE_FAILED_JS", "_CAPTCHA_MESSAGE_JS"):
+              js_block = source.split(js_name + ' = """', 1)[1].split('"""', 1)[0]
+              assert js_block.lstrip().startswith("return ") or js_block.lstrip().startswith("var "), f"{js_name} must return a top-level result"
+          assert "challenges.cloudflare.com" in source and "iframe" in source, "Turnstile iframe detection missing"
+          assert "return JSON.stringify" in source and "diagnostic_error" in source, "structured diagnostics must return real data"
+          assert "TURNSTILE_AUTO_WAIT" in source, "cloud runner must allow a passive challenge wait"
           artifact_step = next((step for step in renew["steps"] if step.get("name") == "Upload Artifacts"), None)
           assert artifact_step is not None, "artifact upload step missing"
           assert "config.json" not in artifact_step["with"]["path"], "proxy config with credentials must not be uploaded"
