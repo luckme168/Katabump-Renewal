@@ -33,10 +33,12 @@
 - `KATABUMP_PASSWORD`
 
 > 脚本会优先读取 `USERS_JSON`；若未配置，再回退到 `KATABUMP_EMAIL` / `KATABUMP_PASSWORD`。
+> 多账号模式请在 `USERS_JSON` 的每个账号对象内单独填写可选的 `cookies` 字段；不要把一个账号的 Cookie 共用于多个账号。
 
 ### 2.2 可选变量
 
 - `PROXY_URL`：代理节点分享链接；配置后工作流会启动 sing-box，并通过 `http://127.0.0.1:8080` 出站
+- `KATABUMP_COOKIES`：单账号模式可选的有效登录 Cookie（原始 Cookie 请求头或 JSON 数组）；仅放在 GitHub Secrets，不要提交到仓库。Cookie 过期后需要重新获取。
 - `格式示例:
 - `vmess：vmess://base64EncodedJSON
 - `vless：vless://uuid@host:port?security=tls&type=ws&...#name
