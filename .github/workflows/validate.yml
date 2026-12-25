@@ -50,6 +50,9 @@ jobs:
           assert "xvfb-run" in run_step["run"], "GitHub-hosted browser must run under Xvfb"
           assert "def _login_error_code" in source and "error_code in (\"captcha\", \"turnstile\", \"challenge\")" in source, "server-side CAPTCHA errors must be classified"
           assert "TURNSTILE_BLOCKED = True" in source, "CAPTCHA failures must stop automatic retries"
+          artifact_step = next((step for step in renew["steps"] if step.get("name") == "Upload Artifacts"), None)
+          assert artifact_step is not None, "artifact upload step missing"
+          assert "config.json" not in artifact_step["with"]["path"], "proxy config with credentials must not be uploaded"
 
           print("PASS: main.py syntax")
           print("PASS: no stale helper or Cookie/automated challenge code")
