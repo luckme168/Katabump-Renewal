@@ -19,7 +19,8 @@ def load_accounts():
         email = os.environ.get("KATABUMP_EMAIL", "")
         pwd   = os.environ.get("KATABUMP_PASSWORD", "")
         if email:
-            return [{"email": email, "password": pwd}]
+            return [{"email": email, "password": pwd,
+                     "cookies": os.environ.get("KATABUMP_COOKIES", "")}]
         print("❌ 未配置 USERS_JSON 或 KATABUMP_EMAIL/KATABUMP_PASSWORD")
         return []
     try:
@@ -29,6 +30,7 @@ def load_accounts():
             accounts.append({
                 "email": u.get("username") or u.get("email") or "",
                 "password": u.get("password") or "",
+                "cookies": u.get("cookies") or "",
             })
         return [a for a in accounts if a["email"]]
     except Exception as e:
@@ -773,7 +775,74 @@ def renew_server(sb):
     _confirm_second_renew(sb)
     _check_renew_result(sb)
 
-def _run_account(sb_kwargs, email, pwd) -> bool:
+def _parse_cookies(raw):
+    """支持 Cookie 头字符串（a=1; b=2）或 [{name,value}, ...] JSON。"""
+    raw = (raw or "").strip()
+    if not raw:
+        return []
+    if raw.startswith("["):
+        try:
+            items = json.loads(raw)
+            return [(str(i["name"]), str(i["value"])) for i in items
+                    if isinstance(i, dict) and i.get("name") and i.get("value")]
+        except Exception:
+            return []
+    out = []
+    for part in raw.split(";"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            if k.strip() and v.strip():
+                out.append((k.strip(), v.strip()))
+    return out
+
+def _cookie_login(sb, raw) -> bool:
+    """把导出 Cookie 写入浏览器，直接进入 Dashboard，跳过登录和 Turnstile。"""
+    cookies = _parse_cookies(raw)
+    if not cookies:
+        return False
+    try:
+        sb.uc_open_with_reconnect(BASE_URL + "/auth/login", reconnect_time=6)
+        time.sleep(2)
+    except Exception as e:
+        print(f"⚠️ 打开登录页以写入 Cookie 失败: {e}")
+        return False
+    added = 0
+    for name, value in cookies:
+        ok = False
+        for domain in ("dashboard.katabump.com", ".katabump.com"):
+            try:
+                sb.driver.add_cookie({
+                    "name": name, "value": value, "path": "/",
+                    "domain": domain, "secure": True,
+                })
+                ok = True
+                break
+            except Exception:
+                continue
+        if ok:
+            added += 1
+        else:
+            print(f"⚠️ 设置 Cookie {name} 失败")
+    if added == 0:
+        return False
+    print(f"🍪 已写入 {added} 个 Cookie，打开 Dashboard...")
+    try:
+        sb.uc_open_with_reconnect(BASE_URL + "/dashboard", reconnect_time=8)
+    except Exception as e:
+        print(f"⚠️ 打开 Dashboard 异常: {e}")
+        return False
+    time.sleep(5)
+    url = (sb.get_current_url() or "").split("?")[0].lower()
+    if url.startswith(BASE_URL.lower() + "/auth/login"):
+        print("⚠️ Cookie 会话被服务器拒绝（跳回登录页）")
+        return False
+    if "/dashboard" not in url:
+        print(f"⚠️ Cookie 登录未进入 Dashboard: {url}")
+        return False
+    print(f"✅ Cookie 登录成功: {url}")
+    return True
+
+def _run_account(sb_kwargs, email, pwd, cookies="") -> bool:
     global CURRENT_EMAIL
     CURRENT_EMAIL = email
     print("🚀 启动浏览器...")
@@ -784,6 +853,12 @@ def _run_account(sb_kwargs, email, pwd) -> bool:
                 print(f"📍  当前出口IP: {sb.get_text('body')}")
             except Exception:
                 pass
+            if cookies:
+                print("🍪 尝试使用 Cookie 会话登录...")
+                if _cookie_login(sb, cookies):
+                    renew_server(sb)
+                    return True
+                print("⚠️ Cookie 会话无效，回退账号密码登录")
             if login(sb, email, pwd):
                 renew_server(sb)
                 return True
@@ -817,6 +892,7 @@ def main():
     for idx, acc in enumerate(ACCOUNTS, 1):
         email = acc["email"]
         pwd   = acc["password"]
+        cookies = acc.get("cookies") or ""
         print("\n" + "=" * 25)
         print(f"  处理账号 {idx}/{len(ACCOUNTS)}: {email}")
         print("=" * 25)
@@ -825,7 +901,7 @@ def main():
             print(f"  ── 节点尝试 {attempt}/{max_attempts} ──")
             if attempt > 1:
                 _restart_proxy()
-            if _run_account(sb_kwargs, email, pwd):
+            if _run_account(sb_kwargs, email, pwd, cookies):
                 acc_ok = True
                 break
         if acc_ok:
