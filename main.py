@@ -6,13 +6,12 @@ import json
 import time
 import subprocess
 import requests
-from seleniumbase import sb_cdp
+from seleniumbase import SB
 
 TG_CHAT_ID   = os.environ.get("TG_CHAT_ID") or ""
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN") or ""
 
 BASE_URL = "https://dashboard.katabump.com"
-USING_PURE_CDP = False
 
 def load_accounts():
     raw = os.environ.get("USERS_JSON", "")
@@ -423,7 +422,7 @@ def handle_turnstile(sb) -> bool:
         if sb.execute_script(_SOLVED_JS):
             print(f"✅ Turnstile 通过（A 第 {attempt + 1} 次）")
             return True
-        in_cdp = USING_PURE_CDP or getattr(sb, "cdp", None) is not None
+        in_cdp = getattr(sb, "cdp", None) is not None
         print(f"🖱️ [A] 第 {attempt + 1}/2 次调用 {'solve_captcha(CDP)' if in_cdp else 'uc_gui_click_captcha'}...")
         try:
             if in_cdp and hasattr(sb, "solve_captcha"):
@@ -488,7 +487,7 @@ def handle_turnstile(sb) -> bool:
             print(f"✅ Turnstile 通过（B 第 {attempt + 1} 次）")
             return True
         print(f"  ⚠️ [B] 第 {attempt + 1} 次未通过")
-    if USING_PURE_CDP or getattr(sb, "cdp", None) is not None:
+    if getattr(sb, "cdp", None) is not None:
         print("  ℹ️ CDP 模式下跳过 iframe 切换策略 C")
         return False
     for attempt in range(3):
@@ -548,17 +547,15 @@ def handle_turnstile(sb) -> bool:
 
 def login(sb, email, password) -> bool:
     print(f"🌐 打开登录页面: {BASE_URL}/auth/login")
-    if USING_PURE_CDP:
-        sb.goto(BASE_URL + "/auth/login")
-    elif hasattr(sb, "activate_cdp_mode"):
-        try:
-            sb.activate_cdp_mode(BASE_URL + "/auth/login")
-            print("✅ 已切换到 CDP 模式")
-        except Exception as e:
-            print(f"⚠️ CDP 模式启动失败，回退普通 UC 模式: {e}")
-            sb.uc_open_with_reconnect(BASE_URL + "/auth/login", reconnect_time=8)
-    else:
-        sb.open(BASE_URL + "/auth/login")
+    # SeleniumBase 的纯 CDP 模式对 Cloudflare Turnstile 的通过率明显高于普通
+    # UC 模式（新版 Turnstile 使用 closed shadow root + JSD）。优先切 CDP 模式，
+    # 失败时回退到原来的 UC 打开方式。
+    try:
+        sb.activate_cdp_mode(BASE_URL + "/auth/login")
+        print("✅ 已切换到 CDP 模式")
+    except Exception as e:
+        print(f"⚠️ CDP 模式启动失败，回退普通 UC 模式: {e}")
+        sb.uc_open_with_reconnect(BASE_URL + "/auth/login", reconnect_time=8)
     time.sleep(6)
     print("⏳ 等待 Cloudflare 验证通过...")
     cf_passed = False
@@ -772,41 +769,27 @@ def renew_server(sb):
     _check_renew_result(sb)
 
 def _run_account(sb_kwargs, email, pwd) -> bool:
-    global CURRENT_EMAIL, USING_PURE_CDP
+    global CURRENT_EMAIL
     CURRENT_EMAIL = email
-    print("🚀 启动浏览器（纯 CDP 模式）...")
-    sb = None
+    print("🚀 启动浏览器...")
     try:
-        kwargs = {
-            "headless": bool(sb_kwargs.get("headless", False)),
-            "browser_args": ["--disable-dev-shm-usage"],
-        }
-        if sb_kwargs.get("proxy"):
-            kwargs["proxy"] = sb_kwargs["proxy"]
-        sb = sb_cdp.Chrome(**kwargs)
-        USING_PURE_CDP = True
-        try:
-            sb.goto("https://api.ip.sb/ip")
-            print(f"📍  当前出口IP: {sb.get_text('body')}")
-        except Exception:
-            pass
-        if login(sb, email, pwd):
-            renew_server(sb)
-            return True
-        else:
-            print("\n❌ 登录失败，终止该账号续期操作。")
-            send_tg_message("❌", "登录失败", "未知")
-            return False
+        with SB(**sb_kwargs) as sb:
+            try:
+                sb.open("https://api.ip.sb/ip")
+                print(f"📍  当前出口IP: {sb.get_text('body')}")
+            except Exception:
+                pass
+            if login(sb, email, pwd):
+                renew_server(sb)
+                return True
+            else:
+                print("\n❌ 登录失败，终止该账号续期操作。")
+                send_tg_message("❌", "登录失败", "未知")
+                return False
     except Exception as e:
         print(f"\n❌ 账号 {email} 处理异常: {e}")
         send_tg_message("❌", f"处理异常: {e}", "未知")
         return False
-    finally:
-        try:
-            if sb is not None:
-                sb.quit()
-        except Exception:
-            pass
 
 def main():
     print("#" * 25)
@@ -817,7 +800,7 @@ def main():
         raise SystemExit(1)
     IS_PROXY = os.environ.get("IS_PROXY", "false").lower() == "true"
     proxy_str = os.environ.get("PROXY_SERVER", "").strip() or "http://127.0.0.1:8080"
-    sb_kwargs = {"headless": False}
+    sb_kwargs = {"uc": True, "headless": False, "chromium_arg": "--disable-dev-shm-usage"}
     if IS_PROXY:
         print(f"🔗 挂载代理: {proxy_str}")
         sb_kwargs["proxy"] = proxy_str
