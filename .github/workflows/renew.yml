@@ -5,13 +5,19 @@ on:
     # 每天 UTC 0 点（北京时间 8 点）
     - cron: "0 0 * * *"
   workflow_dispatch:
+    inputs:
+      manual_verification:
+        description: "在可见浏览器中人工完成 Cloudflare 验证（需要已登录桌面的 Linux Self-hosted Runner）"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 jobs:
   renew:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.manual_verification && 'self-hosted' || 'ubuntu-latest' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -71,13 +77,24 @@ jobs:
           USERS_JSON: ${{ secrets.USERS_JSON }}
           KATABUMP_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
           KATABUMP_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
-          KATABUMP_COOKIES: ${{ secrets.KATABUMP_COOKIES }}
           NODE_ATTEMPTS: ${{ secrets.NODE_ATTEMPTS || '3' }}
+          MANUAL_TURNSTILE: ${{ github.event_name == 'workflow_dispatch' && inputs.manual_verification || false }}
+          MANUAL_TURNSTILE_TIMEOUT: 180
           PROXY_SERVER: http://127.0.0.1:8080
           IS_PROXY: ${{ secrets.PROXY_URL != '' && 'true' || 'false' }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-        run: xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 main.py
+        run: |
+          if [ "$MANUAL_TURNSTILE" = "true" ]; then
+            if [ -z "${DISPLAY:-}" ]; then
+              echo "ERROR: manual verification requires an active desktop DISPLAY."
+              echo "Start the self-hosted runner from a logged-in Linux desktop session."
+              exit 1
+            fi
+            python3 main.py
+          else
+            xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 main.py
+          fi
 
       - name: Upload Artifacts
         if: always()
