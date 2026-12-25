@@ -111,6 +111,12 @@ def _manual_turnstile_timeout() -> int:
     except (TypeError, ValueError):
         return 180
 
+def _turnstile_failed(sb) -> bool:
+    try:
+        return bool(sb.execute_script(_TURNSTILE_FAILED_JS))
+    except Exception:
+        return False
+
 def handle_turnstile(sb) -> bool:
     """Wait for a real person to complete the visible Cloudflare challenge."""
     global TURNSTILE_BLOCKED
@@ -210,6 +216,7 @@ def _restart_proxy():
         pass
 
 def login(sb, email, password) -> bool:
+    global TURNSTILE_BLOCKED
     print(f"🌐 打开登录页面: {BASE_URL}/auth/login")
     sb.open(BASE_URL + "/auth/login")
     manual_mode = _manual_turnstile_enabled()
@@ -233,6 +240,7 @@ def login(sb, email, password) -> bool:
             pass
         time.sleep(1)
     if not form_loaded:
+        TURNSTILE_BLOCKED = True
         print("❌ 登录表单未加载；Cloudflare 可能仍在等待验证，或拒绝了当前访问。")
         print(f"  当前 URL: {sb.get_current_url()}")
         print(f"  当前标题: {sb.get_title() or ''}")
@@ -467,6 +475,7 @@ def _run_account(sb_kwargs, email, pwd) -> bool:
         return False
 
 def main():
+    global TURNSTILE_BLOCKED
     print("#" * 25)
     print("   katabump 自动登录续期")
     print("#" * 25)
