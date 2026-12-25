@@ -74,31 +74,52 @@ def send_tg_message(status_icon, status_text, time_left=""):
     except Exception as e:
         print(f"⚠️ Telegram 通知发送异常: {e}")
 
+# SeleniumBase execute_script requires a top-level JavaScript return.
+# Turnstile widgets may be hosted entirely in a cross-origin iframe, so check
+# iframe metadata as well as the hidden response field/container.
 _EXISTS_JS = """
-(function () {
-    return !!document.querySelector(
-        'input[name="cf-turnstile-response"], .cf-turnstile, [class*="cf-turnstile"]'
-    );
-})()
+return !!(
+    document.querySelector(
+        'input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"], .cf-turnstile, [class*="cf-turnstile"]'
+    ) ||
+    Array.from(document.querySelectorAll('iframe')).some(function (frame) {
+        var src = (frame.getAttribute('src') || '').toLowerCase();
+        var title = (frame.getAttribute('title') || '').toLowerCase();
+        return src.indexOf('challenges.cloudflare.com') !== -1 ||
+               title.indexOf('cloudflare') !== -1 ||
+               title.indexOf('turnstile') !== -1 ||
+               title.indexOf('challenge') !== -1;
+    })
+);
 """
 
 _SOLVED_JS = """
-(function () {
-    var input = document.querySelector('input[name="cf-turnstile-response"]');
+var responses = Array.from(document.querySelectorAll(
+    'input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"]'
+));
+return responses.some(function (input) {
     return !!(input && input.value && input.value.length > 20);
-})()
+});
 """
 
 _TURNSTILE_FAILED_JS = """
-(function () {
-    if (document.querySelector('.cf-turnstile-feedback')) return true;
-    var frames = document.querySelectorAll('iframe');
-    for (var i = 0; i < frames.length; i++) {
-        var src = frames[i].src || '';
-        if (src.indexOf('/failure') > -1 || src.indexOf('feedback') > -1) return true;
-    }
-    return false;
-})()
+var bodyText = (document.body && document.body.innerText || '').toLowerCase();
+if (document.querySelector('.cf-turnstile-feedback')) return true;
+if (bodyText.indexOf('please complete captcha') !== -1) return true;
+if (bodyText.indexOf('captcha verification failed') !== -1) return true;
+var frames = document.querySelectorAll('iframe');
+for (var i = 0; i < frames.length; i++) {
+    var src = (frames[i].getAttribute('src') || '').toLowerCase();
+    if (src.indexOf('/failure') !== -1 || src.indexOf('feedback') !== -1) return true;
+}
+return false;
+"""
+
+_CAPTCHA_MESSAGE_JS = """
+var bodyText = (document.body && document.body.innerText || '').toLowerCase();
+return bodyText.indexOf('please complete captcha') !== -1 ||
+       bodyText.indexOf('complete the captcha') !== -1 ||
+       bodyText.indexOf('verify you are human') !== -1;
 """
 
 TURNSTILE_BLOCKED = False
@@ -132,23 +153,51 @@ def _login_error_code(current_url: str) -> str:
     except Exception:
         return ""
 
+def _turnstile_auto_wait_seconds() -> int:
+    try:
+        return max(5, min(60, int(os.environ.get("TURNSTILE_AUTO_WAIT", "20"))))
+    except (TypeError, ValueError):
+        return 20
+
 def handle_turnstile(sb) -> bool:
-    """Wait for a real person to complete the visible Cloudflare challenge."""
+    """Accept only a token produced normally by Cloudflare; never click/bypass it."""
     global TURNSTILE_BLOCKED
 
-    if sb.execute_script(_SOLVED_JS):
-        print("✅ Turnstile token 已由页面正常生成")
-        return True
+    try:
+        if sb.execute_script(_SOLVED_JS):
+            print("✅ Turnstile token 已由页面正常生成")
+            return True
+    except Exception as exc:
+        TURNSTILE_BLOCKED = True
+        print(f"❌ 检查 Turnstile token 时发生异常：{exc}")
+        return False
 
     if _turnstile_failed(sb):
         TURNSTILE_BLOCKED = True
-        print("❌ Cloudflare 已明确返回验证失败；停止自动重试。")
+        print("❌ Cloudflare 页面提示 CAPTCHA 未完成或验证失败；停止登录。")
         return False
 
     if not _manual_turnstile_enabled():
+        # On a hosted runner, allow Cloudflare's non-interactive/managed flow
+        # to issue a token naturally. An interactive checkbox cannot be
+        # completed without a human, so do not submit the form without a token.
+        timeout = _turnstile_auto_wait_seconds()
+        print(f"⏳ 等待 Cloudflare 自动验证结果（最多 {timeout} 秒，不进行点击或绕过）...")
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                if sb.execute_script(_SOLVED_JS):
+                    print("✅ Cloudflare 自动验证已生成有效 token，继续登录。")
+                    return True
+                if _turnstile_failed(sb):
+                    break
+            except Exception as exc:
+                print(f"⚠️ 检查 Cloudflare 状态时发生异常：{exc}")
+                break
+            time.sleep(1)
         TURNSTILE_BLOCKED = True
-        print("❌ 当前运行环境不能人工操作浏览器。")
-        print("ℹ️ 请从 Actions 手动运行并启用 manual_verification，使用已登录桌面的 Linux Self-hosted Runner。")
+        print("❌ 云端 Runner 未获得有效 Turnstile token；不会提交 CAPTCHA 未完成的登录表单。")
+        print("ℹ️ 当前验证需要交互式人工确认，GitHub 云端虚拟显示器无法代替真人完成。")
         return False
 
     if not _has_visible_desktop():
@@ -182,21 +231,63 @@ def handle_turnstile(sb) -> bool:
     return False
 
 def _dump_turnstile_diag(sb):
+    """Write safe, structured diagnostics without collecting form values/tokens."""
     try:
         os.makedirs("screenshots", exist_ok=True)
-        info = sb.execute_script("""
-        (function () {
-            var input = document.querySelector('input[name="cf-turnstile-response"]');
+        raw = sb.execute_script("""
+        return JSON.stringify((function () {
+            var responseInputs = Array.from(document.querySelectorAll(
+                'input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"]'
+            ));
+            var frames = Array.from(document.querySelectorAll('iframe')).map(function (frame) {
+                var result = {title: frame.getAttribute('title') || ""};
+                try {
+                    var u = new URL(frame.getAttribute('src') || "", location.href);
+                    result.host = u.hostname;
+                    result.path = u.pathname;
+                } catch (_) {
+                    result.host = "";
+                    result.path = "";
+                }
+                return result;
+            });
+            var bodyText = (document.body && document.body.innerText || "").toLowerCase();
             return {
-                url: location.href,
+                url: location.origin + location.pathname,
                 title: document.title,
-                turnstilePresent: !!document.querySelector(
-                    'input[name="cf-turnstile-response"], .cf-turnstile, [class*="cf-turnstile"]'
+                turnstilePresent: !!(
+                    document.querySelector(
+                        'input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"], .cf-turnstile, [class*="cf-turnstile"]'
+                    ) ||
+                    frames.some(function (frame) {
+                        return (frame.host || "").indexOf("challenges.cloudflare.com") !== -1 ||
+                               /cloudflare|turnstile|challenge/i.test(frame.title);
+                    })
                 ),
-                tokenPresent: !!(input && input.value && input.value.length > 20)
+                iframeCount: frames.length,
+                cloudflareFrames: frames.filter(function (frame) {
+                    return (frame.host || "").indexOf("cloudflare.com") !== -1 ||
+                           /cloudflare|turnstile|challenge/i.test(frame.title);
+                }),
+                responseFieldPresent: responseInputs.length > 0,
+                tokenPresent: responseInputs.some(function (input) {
+                    return !!(input.value && input.value.length > 20);
+                }),
+                captchaMessagePresent: bodyText.indexOf("please complete captcha") !== -1 ||
+                                       bodyText.indexOf("complete the captcha") !== -1,
+                emailFieldPresent: !!document.querySelector('input[name="email"], input[name="Email"]'),
+                passwordFieldPresent: !!document.querySelector('input[name="password"]')
             };
-        })()
+        })());
         """)
+        if isinstance(raw, str):
+            info = json.loads(raw)
+        elif isinstance(raw, dict):
+            info = raw
+        else:
+            info = {"diagnostic_error": "Browser script returned no value"}
+        info.setdefault("current_url", sb.get_current_url())
+        info.setdefault("page_title", sb.get_title() or "")
         with open("screenshots/turnstile_diag.json", "w", encoding="utf-8") as f:
             json.dump(info, f, ensure_ascii=False, indent=2)
         print("📄 Turnstile 诊断已写入 screenshots/turnstile_diag.json")
@@ -298,13 +389,20 @@ def login(sb, email, password) -> bool:
             print(f"✅ 检测到 Turnstile（{i+1}s）")
             break
         time.sleep(1)
+    captcha_message = False
+    try:
+        captcha_message = bool(sb.execute_script(_CAPTCHA_MESSAGE_JS))
+    except Exception:
+        pass
     if ts_found:
-        print("ℹ️ 已发现 Turnstile，等待验证通过...")
+        print("ℹ️ 已发现 Turnstile iframe/控件，等待页面验证结果...")
+    elif captcha_message:
+        print("ℹ️ 页面已显示 CAPTCHA 提示，等待页面验证结果...")
     else:
         print("ℹ️ 尚未检测到 Turnstile 控件")
-    # Manual desktop runs always wait for a valid token before submitting.
-    # This gives the user time to complete a late-loading/embedded challenge.
-    if ts_found or manual_mode:
+    # Only proceed when the page has produced a valid token. On hosted runs,
+    # handle_turnstile waits for a normal managed pass but never clicks.
+    if ts_found or captcha_message or manual_mode:
         if not handle_turnstile(sb):
             print("❌ 登录界面的 Turnstile 验证未通过")
             _dump_turnstile_diag(sb)
