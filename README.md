@@ -33,12 +33,10 @@
 - `KATABUMP_PASSWORD`
 
 > 脚本会优先读取 `USERS_JSON`；若未配置，再回退到 `KATABUMP_EMAIL` / `KATABUMP_PASSWORD`。
-> 多账号模式请在 `USERS_JSON` 的每个账号对象内单独填写可选的 `cookies` 字段；不要把一个账号的 Cookie 共用于多个账号。
 
 ### 2.2 可选变量
 
 - `PROXY_URL`：代理节点分享链接；配置后工作流会启动 sing-box，并通过 `http://127.0.0.1:8080` 出站
-- `KATABUMP_COOKIES`：单账号模式可选的有效登录 Cookie（原始 Cookie 请求头或 JSON 数组）；仅放在 GitHub Secrets，不要提交到仓库。Cookie 过期后需要重新获取。
 - `格式示例:
 - `vmess：vmess://base64EncodedJSON
 - `vless：vless://uuid@host:port?security=tls&type=ws&...#name
@@ -82,7 +80,10 @@
 
 1. 打开 `Actions` 页。
 2. 选择工作流：`Katabump Auto Renew`。
-3. 点击 `Run workflow` 执行一次，检查日志是否正常。
+3. 普通运行使用 GitHub-hosted Runner；如果网站返回需要人工完成的 Cloudflare Turnstile，云端无头浏览器无法替你完成验证。
+4. 需要人工验证时，先在一台已登录图形桌面的 Linux 电脑上配置 GitHub Self-hosted Runner，并在该桌面会话的终端中前台运行 Runner（不要作为后台服务启动，也不要使用 Xvfb）。
+5. 点击 `Run workflow`，勾选 `manual_verification`。浏览器会在该 Linux 桌面打开；由账号所有者亲自完成 Cloudflare 验证，通过后脚本继续登录与续期。
+6. 人工验证最多等待 180 秒；超时或 Cloudflare 明确拒绝时，任务会停止，不会自动点击或绕过挑战。
 
 ### 步骤 4：定时运行
 
@@ -107,7 +108,7 @@
 
 - Python 3.12（建议）
 - Chrome 浏览器
-- Linux 下建议可用 Xvfb（无头环境）
+- 普通云端运行可使用 Xvfb；人工验证模式需要 Linux 图形桌面和有效的 DISPLAY
 
 ### 4.2 安装依赖
 
@@ -165,3 +166,8 @@ python3 /home/runner/work/Katabump-Renewal/Katabump-Renewal/proxy_handler.py
 
 - 所有账号和令牌仅放在 GitHub Secrets，不要写入仓库文件。
 - 建议先用测试账号验证流程，再切换正式账号。
+
+
+### Cloudflare 人工验证说明
+
+Cloudflare Turnstile 的交互式挑战需要真实用户在网站页面中完成。GitHub-hosted Runner 的虚拟显示器不能接收用户点击，因此不能保证无人值守地通过交互式挑战。manual_verification 模式只等待页面返回有效验证状态，不会自动点击、伪造或绕过验证。
