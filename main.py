@@ -6,6 +6,7 @@ import json
 import time
 import subprocess
 import requests
+from urllib.parse import parse_qs, urlparse
 from seleniumbase import SB
 
 TG_CHAT_ID   = os.environ.get("TG_CHAT_ID") or ""
@@ -122,6 +123,14 @@ def _turnstile_failed(sb) -> bool:
         return bool(sb.execute_script(_TURNSTILE_FAILED_JS))
     except Exception:
         return False
+
+def _login_error_code(current_url: str) -> str:
+    """Read the server-side login error code from the current URL."""
+    try:
+        values = parse_qs(urlparse(current_url).query).get("error", [])
+        return (values[0] if values else "").strip().lower()
+    except Exception:
+        return ""
 
 def handle_turnstile(sb) -> bool:
     """Wait for a real person to complete the visible Cloudflare challenge."""
@@ -318,8 +327,20 @@ def login(sb, email, password) -> bool:
     if cur_url.startswith(f"{BASE_URL}/dashboard") or "dashboard | katabump" in page_title.lower():
         print(f"✅ 登录成功！(URL: {sb.get_current_url()}, Title: {page_title})")
         return True
-    print(f"❌ 登录失败，页面未跳转到账户页。(URL: {sb.get_current_url()}, Title: {page_title})")
-    sb.save_screenshot("login_failed.png")
+    failed_url = sb.get_current_url()
+    error_code = _login_error_code(failed_url)
+    print(f"❌ 登录失败，页面未跳转到账户页。(URL: {failed_url}, Title: {page_title})")
+    if error_code in ("captcha", "turnstile", "challenge"):
+        TURNSTILE_BLOCKED = True
+        print("❌ Katabump 服务端返回 CAPTCHA/Turnstile 错误。当前 GitHub-hosted Runner 无法接收真人交互验证；停止该账号的代理重试，避免对同一验证重复请求。")
+        print("ℹ️ 这不是已确认的账号密码错误。需要网站提供适用于自动化/云端环境的官方登录方式，或由网站方调整该账号/IP 的验证策略。")
+    elif error_code:
+        print(f"ℹ️ 登录端返回错误代码：{error_code}")
+    try:
+        sb.save_screenshot("login_failed.png")
+        _dump_turnstile_diag(sb)
+    except Exception as exc:
+        print(f"⚠️ 保存登录失败诊断时出错：{exc}")
     return False
 
 def _read_alert(sb):
@@ -477,7 +498,8 @@ def _run_account(sb_kwargs, email, pwd) -> bool:
                 renew_server(sb)
                 return True
             print("\n❌ 登录失败，终止该账号续期操作。")
-            send_tg_message("❌", "登录失败", "请检查登录页面及 Cloudflare 验证状态")
+            detail = "Cloudflare/CAPTCHA 验证被网站拒绝，已停止重复尝试" if TURNSTILE_BLOCKED else "请检查登录错误代码与截图诊断"
+            send_tg_message("❌", "登录失败", detail)
             return False
     except Exception as e:
         print(f"\n❌ 账号 {email} 处理异常: {e}")
