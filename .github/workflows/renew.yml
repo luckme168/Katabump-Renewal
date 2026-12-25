@@ -5,19 +5,14 @@ on:
     # 每天 UTC 0 点（北京时间 8 点）
     - cron: "0 0 * * *"
   workflow_dispatch:
-    inputs:
-      manual_verification:
-        description: "在可见浏览器中人工完成 Cloudflare 验证（需要已登录桌面的 Linux Self-hosted Runner）"
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: read
 
 jobs:
   renew:
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.manual_verification && 'self-hosted' || 'ubuntu-latest' }}
+    # Manual runs require a visible Linux desktop runner; scheduled runs remain hosted.
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["self-hosted", "linux", "x64"]') || 'ubuntu-latest' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -78,7 +73,7 @@ jobs:
           KATABUMP_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
           KATABUMP_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
           NODE_ATTEMPTS: ${{ secrets.NODE_ATTEMPTS || '3' }}
-          MANUAL_TURNSTILE: ${{ github.event_name == 'workflow_dispatch' && inputs.manual_verification || false }}
+          MANUAL_TURNSTILE: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
           MANUAL_TURNSTILE_TIMEOUT: 180
           PROXY_SERVER: http://127.0.0.1:8080
           IS_PROXY: ${{ secrets.PROXY_URL != '' && 'true' || 'false' }}
