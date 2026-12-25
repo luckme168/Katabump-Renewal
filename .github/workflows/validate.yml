@@ -42,13 +42,14 @@ jobs:
           assert isinstance(workflow, dict), "renew.yml must parse as YAML"
           assert "jobs" in workflow and "renew" in workflow["jobs"], "renew job missing"
           renew = workflow["jobs"]["renew"]
-          assert "runs-on" in renew, "renew runner selection missing"
-          assert "fromJSON('[\"self-hosted\", \"windows\", \"x64\"]')" in renew["runs-on"], "manual runs must target a Windows desktop runner"
-          windows_step = next((step for step in renew["steps"] if step.get("name") == "Run Renew Script (Windows desktop)"), None)
-          assert windows_step is not None, "Windows desktop renew step missing"
-          manual_expr = "$" + "{{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}"
-          assert windows_step["env"]["MANUAL_TURNSTILE"] == manual_expr, "manual dispatch must enable human verification"
-          assert "Install Windows Python Dependencies" in [step.get("name") for step in renew["steps"]], "Windows dependency setup missing"
+          assert renew["runs-on"] == "ubuntu-latest", "renew workflow must use GitHub-hosted Ubuntu only"
+          assert not any("self-hosted" in str(step).lower() for step in renew["steps"]), "self-hosted runner steps must not remain"
+          run_step = next((step for step in renew["steps"] if step.get("name") == "Run Renew Script"), None)
+          assert run_step is not None, "renew script step missing"
+          assert run_step["env"]["MANUAL_TURNSTILE"] == "false", "GitHub-hosted runs must not request interactive manual verification"
+          assert "xvfb-run" in run_step["run"], "GitHub-hosted browser must run under Xvfb"
+          assert "def _login_error_code" in source and "error_code in (\"captcha\", \"turnstile\", \"challenge\")" in source, "server-side CAPTCHA errors must be classified"
+          assert "TURNSTILE_BLOCKED = True" in source, "CAPTCHA failures must stop automatic retries"
 
           print("PASS: main.py syntax")
           print("PASS: no stale helper or Cookie/automated challenge code")
