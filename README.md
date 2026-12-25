@@ -100,7 +100,6 @@
 
 - `screenshots/` 与 `*.png`：页面截图
 - `singbox.log`：代理日志（启用代理时）
-- `config.json`：代理生成配置（启用代理时）
 
 ---
 
