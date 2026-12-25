@@ -43,9 +43,12 @@ jobs:
           assert "jobs" in workflow and "renew" in workflow["jobs"], "renew job missing"
           renew = workflow["jobs"]["renew"]
           assert "runs-on" in renew, "renew runner selection missing"
-          assert any(step.get("name") == "Run Renew Script" for step in renew["steps"]), "renew script step missing"
+          assert "fromJSON('[\"self-hosted\", \"linux\", \"x64\"]')" in renew["runs-on"], "manual runs must target a Linux desktop runner"
+          run_step = next((step for step in renew["steps"] if step.get("name") == "Run Renew Script"), None)
+          assert run_step is not None, "renew script step missing"
+          assert run_step["env"]["MANUAL_TURNSTILE"] == "${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}", "manual dispatch must enable human verification"
 
           print("PASS: main.py syntax")
           print("PASS: no stale helper or Cookie/automated challenge code")
-          print("PASS: renew.yml YAML syntax and required job structure")
+          print("PASS: renew.yml syntax and manual-runner routing")
           PY
