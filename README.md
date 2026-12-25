@@ -169,6 +169,6 @@ python3 /home/runner/work/Katabump-Renewal/Katabump-Renewal/proxy_handler.py
 - 建议先用测试账号验证流程，再切换正式账号。
 
 
-### Cloudflare 人工验证说明
+### Cloudflare 验证说明
 
-Cloudflare Turnstile 的交互式挑战需要真实用户在网站页面中完成。GitHub-hosted Runner 的虚拟显示器不能接收用户点击，因此不能保证无人值守地通过交互式挑战。manual_verification 模式只等待页面返回有效验证状态，不会自动点击、伪造或绕过验证。
+脚本会检测 Turnstile 隐藏字段、页面容器和 Cloudflare iframe，并只在页面正常生成有效 token 后提交登录。GitHub-hosted Runner 会被动等待 Cloudflare 的自动/托管验证结果；如果网站要求点击“Verify you are human”复选框，云端虚拟显示器无法接收真人点击，脚本会停止并保存截图与结构化诊断，不会提交未完成验证码的表单，也不会自动点击、伪造或绕过验证。
