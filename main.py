@@ -31,6 +31,7 @@ def load_accounts():
                 "email": u.get("username") or u.get("email") or "",
                 "password": u.get("password") or "",
                 "cookies": u.get("cookies") or "",
+                "user_agent": u.get("user_agent") or "",
             })
         return [a for a in accounts if a["email"]]
     except Exception as e:
@@ -842,10 +843,12 @@ def _cookie_login(sb, raw) -> bool:
     print(f"✅ Cookie 登录成功: {url}")
     return True
 
-def _run_account(sb_kwargs, email, pwd, cookies="") -> bool:
+def _run_account(sb_kwargs, email, pwd, cookies="", user_agent="") -> bool:
     global CURRENT_EMAIL
     CURRENT_EMAIL = email
     print("🚀 启动浏览器...")
+    if user_agent:
+        sb_kwargs = dict(sb_kwargs, agent=user_agent)
     try:
         with SB(**sb_kwargs) as sb:
             try:
@@ -893,6 +896,7 @@ def main():
         email = acc["email"]
         pwd   = acc["password"]
         cookies = acc.get("cookies") or ""
+        user_agent = acc.get("user_agent") or ""
         print("\n" + "=" * 25)
         print(f"  处理账号 {idx}/{len(ACCOUNTS)}: {email}")
         print("=" * 25)
@@ -901,7 +905,7 @@ def main():
             print(f"  ── 节点尝试 {attempt}/{max_attempts} ──")
             if attempt > 1:
                 _restart_proxy()
-            if _run_account(sb_kwargs, email, pwd, cookies):
+            if _run_account(sb_kwargs, email, pwd, cookies, user_agent):
                 acc_ok = True
                 break
         if acc_ok:
