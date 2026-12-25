@@ -422,12 +422,9 @@ def handle_turnstile(sb) -> bool:
         if sb.execute_script(_SOLVED_JS):
             print(f"✅ Turnstile 通过（A 第 {attempt + 1} 次）")
             return True
-        in_cdp = getattr(sb, "cdp", None) is not None
-        print(f"🖱️ [A] 第 {attempt + 1}/2 次调用 {'solve_captcha(CDP)' if in_cdp else 'uc_gui_click_captcha'}...")
+        print(f"🖱️ [A] 第 {attempt + 1}/2 次调用 uc_gui_click_captcha...")
         try:
-            if in_cdp and hasattr(sb, "solve_captcha"):
-                sb.solve_captcha()
-            elif attempt == 0:
+            if attempt == 0:
                 sb.uc_gui_click_captcha()
             else:
                 sb.uc_gui_click_cf(frame="iframe", retry=True, blind=True)
@@ -487,9 +484,6 @@ def handle_turnstile(sb) -> bool:
             print(f"✅ Turnstile 通过（B 第 {attempt + 1} 次）")
             return True
         print(f"  ⚠️ [B] 第 {attempt + 1} 次未通过")
-    if getattr(sb, "cdp", None) is not None:
-        print("  ℹ️ CDP 模式下跳过 iframe 切换策略 C")
-        return False
     for attempt in range(3):
         if sb.execute_script(_SOLVED_JS):
             print("✅ Turnstile 通过（C 前缀检查）")
@@ -547,15 +541,7 @@ def handle_turnstile(sb) -> bool:
 
 def login(sb, email, password) -> bool:
     print(f"🌐 打开登录页面: {BASE_URL}/auth/login")
-    # SeleniumBase 的纯 CDP 模式对 Cloudflare Turnstile 的通过率明显高于普通
-    # UC 模式（新版 Turnstile 使用 closed shadow root + JSD）。优先切 CDP 模式，
-    # 失败时回退到原来的 UC 打开方式。
-    try:
-        sb.activate_cdp_mode(BASE_URL + "/auth/login")
-        print("✅ 已切换到 CDP 模式")
-    except Exception as e:
-        print(f"⚠️ CDP 模式启动失败，回退普通 UC 模式: {e}")
-        sb.uc_open_with_reconnect(BASE_URL + "/auth/login", reconnect_time=8)
+    sb.uc_open_with_reconnect(BASE_URL + "/auth/login", reconnect_time=8)
     time.sleep(6)
     print("⏳ 等待 Cloudflare 验证通过...")
     cf_passed = False
@@ -581,8 +567,11 @@ def login(sb, email, password) -> bool:
             return False
     print("🍪 关闭可能的 Cookie 弹窗...")
     try:
-        sb.click_if_visible('button:contains("Accept")', timeout=0)
-        time.sleep(0.5)
+        for btn in sb.find_elements("button"):
+            if "Accept" in (btn.text or ""):
+                btn.click()
+                time.sleep(0.5)
+                break
     except Exception:
         pass
     print("📧 填写邮箱...")
@@ -630,7 +619,8 @@ def login(sb, email, password) -> bool:
 
 def _read_alert(sb):
     try:
-        return (sb.get_text("div.alert", timeout=4) or "").strip()
+        el = sb.find_element("div.alert", timeout=4)
+        return (el.text or "").strip()
     except Exception:
         return ""
 
@@ -642,32 +632,29 @@ def _goto_server_detail(sb) -> bool:
         print(f"ℹ️  页面顶部提示: {alert_text}")
         send_tg_message("ℹ️", "⚠️ 未到续期时间", alert_text)
         return False
-    see_sel = 'a[href*="/servers/edit?id="]'
+    see_link = None
     try:
-        print(f"✅ 找到链接: {sb.get_attribute(see_sel, 'href', timeout=10)}")
+        see_link = sb.find_element('a[href*="/servers/edit?id="]', timeout=10)
+        print(f"✅ 找到链接: {see_link.get_attribute('href')}")
     except Exception:
         print("❌ 未找到 /servers/edit?id= 链接")
         sb.save_screenshot("servers_page_fail.png")
         return False
-    sb.click(see_sel, timeout=5)
+    see_link.click()
     time.sleep(5)
     print(f"📄 当前页面: {sb.get_current_url()}")
     return True
 
 def _open_renew_modal(sb) -> bool:
     print("\n🔄 查找 Renew 按钮...")
-    renew_sel = None
-    for sel, wait in (('button[data-bs-target="#renew-modal"]', 10),
-                      ('button.btn.btn-outline-primary', 5)):
+    try:
+        renew_btn = sb.find_element('button[data-bs-target="#renew-modal"]', timeout=10)
+    except Exception:
         try:
-            sb.wait_for_element(sel, timeout=wait)
-            renew_sel = sel
-            break
+            renew_btn = sb.find_element('button.btn.btn-outline-primary', timeout=5)
         except Exception:
-            continue
-    if not renew_sel:
-        print("  ❌ 未找到 Renew 按钮")
-        return False
+            print("  ❌ 未找到 Renew 按钮")
+            return False
     sb.execute_script("""
         (function(){
             var btn = document.querySelector('button[data-bs-target="#renew-modal"]')
@@ -676,7 +663,7 @@ def _open_renew_modal(sb) -> bool:
         })()
     """)
     time.sleep(0.8)
-    sb.click(renew_sel, timeout=2, scroll=False)
+    renew_btn.click()
     print("🖱️ 已点击 Renew 按钮，等待模态框弹出...")
     time.sleep(3)
     try:
@@ -691,7 +678,8 @@ def _submit_first_renew(sb):
     """点击模态框内第一次 Renew 按钮"""
     print("🖱️  点击第一次 Renew 按钮...")
     try:
-        sb.click('div.modal.show button.btn-primary', timeout=5)
+        submit = sb.find_element('div.modal.show button.btn-primary', timeout=5)
+        submit.click()
     except Exception:
         sb.execute_script("""
             (function(){
@@ -713,7 +701,8 @@ def _confirm_second_renew(sb):
         print(f"⚠️ 检测到确认弹窗，点击第二次 Renew...")
         clicked = False
         try:
-            sb.click('div.modal.show button.btn-primary', timeout=5)
+            confirm_btn = sb.find_element('div.modal.show button.btn-primary', timeout=5)
+            confirm_btn.click()
             clicked = True
             print("✅ 第二次点击 btn-primary")
         except Exception:
