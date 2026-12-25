@@ -71,6 +71,7 @@ jobs:
           USERS_JSON: ${{ secrets.USERS_JSON }}
           KATABUMP_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
           KATABUMP_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
+          KATABUMP_COOKIES: ${{ secrets.KATABUMP_COOKIES }}
           PROXY_SERVER: http://127.0.0.1:8080
           IS_PROXY: ${{ secrets.PROXY_URL != '' && 'true' || 'false' }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
