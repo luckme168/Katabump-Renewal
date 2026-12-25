@@ -46,7 +46,8 @@ jobs:
           assert "fromJSON('[\"self-hosted\", \"linux\", \"x64\"]')" in renew["runs-on"], "manual runs must target a Linux desktop runner"
           run_step = next((step for step in renew["steps"] if step.get("name") == "Run Renew Script"), None)
           assert run_step is not None, "renew script step missing"
-          assert run_step["env"]["MANUAL_TURNSTILE"] == "${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}", "manual dispatch must enable human verification"
+          manual_expr = "$" + "{{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}"
+          assert run_step["env"]["MANUAL_TURNSTILE"] == manual_expr, "manual dispatch must enable human verification"
 
           print("PASS: main.py syntax")
           print("PASS: no stale helper or Cookie/automated challenge code")
