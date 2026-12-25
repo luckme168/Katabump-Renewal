@@ -240,8 +240,24 @@ def _activate_window():
 def _xdotool_click(x: int, y: int):
     _activate_window()
     try:
-        subprocess.run(["xdotool", "mousemove", "--sync", str(x), str(y)], timeout=3, stderr=subprocess.DEVNULL)
-        time.sleep(0.15)
+        # 模仿真人鼠标：沿二次贝塞尔曲线分步移动，带抖动和悬停，避免瞬间跳转点击
+        pos = subprocess.run(["xdotool", "getmouselocation", "--shell"], capture_output=True, text=True, timeout=2).stdout
+        cur = dict(line.split("=", 1) for line in pos.splitlines() if "=" in line)
+        x0 = int(cur.get("X", x))
+        y0 = int(cur.get("Y", y))
+        import random
+        cpx = (x0 + x) / 2 + random.randint(-40, 40)
+        cpy = (y0 + y) / 2 + random.randint(-40, 40)
+        steps = 18
+        for i in range(1, steps + 1):
+            t = i / steps
+            mx = int((1 - t) ** 2 * x0 + 2 * (1 - t) * t * cpx + t * t * x)
+            my = int((1 - t) ** 2 * y0 + 2 * (1 - t) * t * cpy + t * t * y)
+            subprocess.run(["xdotool", "mousemove", str(mx), str(my)], timeout=2, stderr=subprocess.DEVNULL)
+            time.sleep(0.02 + random.random() * 0.015)
+        time.sleep(0.35)
+        subprocess.run(["xdotool", "mousemove", "--sync", str(x), str(y)], timeout=2, stderr=subprocess.DEVNULL)
+        time.sleep(0.12)
         subprocess.run(["xdotool", "click", "1"], timeout=2, stderr=subprocess.DEVNULL)
     except Exception:
         os.system(f"xdotool mousemove {x} {y} click 1 2>/dev/null")
@@ -275,7 +291,7 @@ def _turnstile_screen_point(sb, bbox, mode: str = "left"):
     # 控件宽度随 data-size=flexible 扩展为整行时，真正的 300px Turnstile 框可能
     # 在容器内左对齐或居中；分别尝试几个候选位置。
     if mode == "left":
-        dx = 30
+        dx = 24
     elif mode == "left300":
         dx = max(10, (w - 300) // 2 + 30)
     elif mode == "mid300":
